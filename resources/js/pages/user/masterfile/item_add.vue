@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, watch } from "vue";
+import { ref, computed, watch, onMounted } from "vue";
 import axios from "axios";
 import { XMarkIcon, PlusIcon } from "@heroicons/vue/24/solid";
 import navigation from "@/components/layouts/navigation.vue";
@@ -18,39 +18,51 @@ const selectedSubCategory = ref(null);
 const categoryName = ref("");
 const itemDescription = ref("");
 const isSaved = ref(false);
+const isSaving = ref(false);
 
 const itemCode = ref(""); // main item code
 const variants = ref([]); // variants list
+
+/* ---------------- SUB CATEGORY: SEARCHABLE DROPDOWN ---------------- */
+const subCategorySearch = ref("");
+const showSubCategoryDropdown = ref(false);
+
+const filteredSubCategories = computed(() => {
+	const q = subCategorySearch.value.trim().toLowerCase();
+	if (!q) return subCategories.value;
+
+	return subCategories.value.filter(sub =>
+		sub.sub_cat_name.toLowerCase().includes(q)
+	);
+});
+
+const selectSubCategory = (sub) => {
+	selectedSubCategory.value = sub;
+	categoryName.value = sub.category_name;
+	subCategorySearch.value = sub.sub_cat_name;
+	showSubCategoryDropdown.value = false;
+};
+
+// If the user edits the search text away from the selected item, treat the
+// selection as cleared until they pick something from the list again.
+watch(subCategorySearch, (val) => {
+	if (selectedSubCategory.value && val !== selectedSubCategory.value.sub_cat_name) {
+		selectedSubCategory.value = null;
+		categoryName.value = "";
+	}
+});
 
 /* ---------------- FETCH INITIAL CODES ---------------- */
 const fetchNextCodes = async () => {
 	try {
 		const res = await axios.get("/api/items/last_series");
 
-		// Use what backend returns directly
 		itemCode.value = res.data.item_code;
 		variants.value = [];
-
-		// variants.value = [
-		//   {
-		//     variant_item_code: res.data.first_variant_code,
-		//     brand: "",
-		//     partNo: "",
-		//     type: "",
-		//     model: "",
-		//     size: "",
-		//     color: "",
-		//     material: "",
-		//     uom: "",
-		//     isNew: true,
-		//     images: [{ url: "" }, { url: "" }, { url: "" }]
-		//   }
-		// ];
 	} catch (error) {
 		console.error("Error fetching next codes:", error);
 	}
 };
-
 
 /* ------------------- LOAD SUBCATEGORIES ---------------- */
 onMounted(async () => {
@@ -63,14 +75,7 @@ onMounted(async () => {
 	}
 });
 
-/* ---------------- SUBCATEGORY → CATEGORY ---------------- */
-const onSubCategoryChange = () => {
-	categoryName.value = selectedSubCategory.value
-		? selectedSubCategory.value.category_name
-		: "";
-};
-
-/* ------------------- VARIANT FUNCTIONS ---------------- */
+/* ------------------- VARIANT FUNCTIONS ------------------- */
 const addVariant = () => {
 	const lastIndex = variants.value.length;
 	const nextVariantNumber = lastIndex + 1;
@@ -87,6 +92,8 @@ const addVariant = () => {
 		color: "",
 		material: "",
 		uom: "",
+		rating: "",
+		otherSpecs: "",
 		isNew: true,
 		images: [{ url: "" }, { url: "" }, { url: "" }]
 	});
@@ -103,29 +110,67 @@ const deleteVariant = (index) => {
 
 const canDeleteVariant = (variant) => !isSaved.value || variant.isNew;
 
-/* ------------------- IMAGE FUNCTIONS ---------------- */
+// A variant with every field left blank and no image attached shouldn't be
+// persisted - it's just an empty row the user opened and never filled in.
+const isVariantEmpty = (variant) => {
+	const textFields = [
+		variant.brand, variant.partNo, variant.type, variant.model,
+		variant.size, variant.color, variant.material, variant.uom,
+		variant.rating, variant.otherSpecs
+	];
+
+	const hasText = textFields.some(f => f && f.toString().trim() !== "");
+	const hasImage = variant.images.some(img => img.file);
+
+	return !hasText && !hasImage;
+};
+
+/* ------------------- IMAGE FUNCTIONS ------------------- */
 const handleFileUpload = (e, variant, imgIndex) => {
 	const file = e.target.files[0];
 	if (file) {
-		variant.images[imgIndex].file = file;  // include file object
+		variant.images[imgIndex].file = file; // include file object
 		variant.images[imgIndex].url = URL.createObjectURL(file);
 	}
 };
 
 const removeImage = (variant, imgIndex) => {
 	variant.images[imgIndex].url = "";
+	delete variant.images[imgIndex].file;
 };
 
-/* ------------------- SAVE ITEM ---------------- */
+/* ------------------- SAVE GATING ------------------- */
+const hasItemDescription = computed(() => itemDescription.value.trim() !== "");
+
+const canSave = computed(() =>
+	hasItemDescription.value && !!selectedSubCategory.value && !isSaving.value
+);
+
+/* ------------------- SAVE ITEM ------------------- */
 const saveItem = async () => {
+	if (!hasItemDescription.value) {
+		alert("Item description is required.");
+		return;
+	}
+
+	if (!selectedSubCategory.value) {
+		alert("Please select a sub category.");
+		return;
+	}
+
+	// Skip variant rows the user added but never actually filled in.
+	const variantsToSave = variants.value.filter(v => !isVariantEmpty(v));
+
 	try {
+		isSaving.value = true;
+
 		const formData = new FormData();
 
 		formData.append("item_code", itemCode.value);
 		formData.append("sub_category_id", selectedSubCategory.value.id);
 		formData.append("item_description", itemDescription.value);
 
-		variants.value.forEach((variant, vIndex) => {
+		variantsToSave.forEach((variant, vIndex) => {
 			formData.append(`variants[${vIndex}][variant_item_code]`, variant.variant_item_code);
 			formData.append(`variants[${vIndex}][brand]`, variant.brand);
 			formData.append(`variants[${vIndex}][partNo]`, variant.partNo);
@@ -135,6 +180,8 @@ const saveItem = async () => {
 			formData.append(`variants[${vIndex}][color]`, variant.color);
 			formData.append(`variants[${vIndex}][material]`, variant.material);
 			formData.append(`variants[${vIndex}][uom]`, variant.uom);
+			formData.append(`variants[${vIndex}][rating]`, variant.rating);
+			formData.append(`variants[${vIndex}][otherSpecs]`, variant.otherSpecs);
 
 			variant.images.forEach((img, imgIndex) => {
 				if (img.file) {
@@ -151,14 +198,16 @@ const saveItem = async () => {
 		});
 
 		if (res.data.status === "success") {
+			isSaved.value = true;
 			window.location.href = `/masterfile/items/edit/${res.data.item_id}`;
 		}
 	} catch (error) {
 		console.error(error);
 		alert("Failed to save item");
+	} finally {
+		isSaving.value = false;
 	}
 };
-
 </script>
 
 <template>
@@ -188,15 +237,30 @@ const saveItem = async () => {
 						<input type="text" :value="itemCode" readonly class="form-input bg-gray-100 font-semibold" />
 					</div>
 
-					<!-- Sub Category -->
-					<div>
+					<!-- Sub Category (searchable) -->
+					<div class="relative">
 						<label class="form-label">Sub Category</label>
-						<select v-model="selectedSubCategory" @change="onSubCategoryChange" class="form-input">
-							<option :value="null">Select Sub Category</option>
-							<option v-for="sub in subCategories" :key="sub.id" :value="sub">
+						<input
+							v-model="subCategorySearch"
+							@focus="showSubCategoryDropdown = true"
+							@blur="showSubCategoryDropdown = false"
+							placeholder="Search sub category..."
+							autocomplete="off"
+							class="form-input" />
+
+						<div v-if="showSubCategoryDropdown"
+							class="absolute z-20 mt-1 w-full bg-white border rounded-lg shadow-lg max-h-56 overflow-y-auto">
+
+							<div v-if="filteredSubCategories.length === 0" class="px-3 py-2 text-sm text-gray-400">
+								No matches found.
+							</div>
+
+							<div v-for="sub in filteredSubCategories" :key="sub.id"
+								@mousedown.prevent="selectSubCategory(sub)"
+								class="px-3 py-2 text-sm cursor-pointer hover:bg-blue-50 text-gray-800">
 								{{ sub.sub_cat_name }}
-							</option>
-						</select>
+							</div>
+						</div>
 					</div>
 
 					<!-- Category -->
@@ -217,11 +281,15 @@ const saveItem = async () => {
 			<div class="flex justify-between items-center mb-3">
 				<h3 class="text-lg font-semibold text-gray-800">Variants</h3>
 
-				<button @click="addVariant" class="btn-primary">
+				<button @click="addVariant" :disabled="!hasItemDescription"
+					class="btn-primary disabled:opacity-50 disabled:cursor-not-allowed">
 					<PlusIcon class="w-4 h-4 mr-1" />
 					Add Variant
 				</button>
 			</div>
+			<p v-if="!hasItemDescription" class="text-xs text-gray-400 -mt-2 mb-3">
+				Enter an item description before adding variants.
+			</p>
 
 			<!-- Variant Cards -->
 			<div class="space-y-5">
@@ -243,6 +311,11 @@ const saveItem = async () => {
 
 					<!-- Variant Body -->
 					<div class="p-4 grid md:grid-cols-3 gap-4">
+
+						<div>
+							<label class="form-label">Brand</label>
+							<input v-model="variant.brand" class="form-input" />
+						</div>
 
 						<div>
 							<label class="form-label">Part No</label>
@@ -281,14 +354,13 @@ const saveItem = async () => {
 
 						<div>
 							<label class="form-label">Rating</label>
-							<input class="form-input" />
+							<input v-model="variant.rating" class="form-input" />
 						</div>
-
 
 					</div>
 					<div class="px-4 pb-5">
 						<label class="form-label">Other Specs</label>
-						<textarea class="form-input"></textarea>
+						<textarea v-model="variant.otherSpecs" class="form-input"></textarea>
 					</div>
 					<!-- Images -->
 					<div class="px-4 pb-5">
@@ -317,8 +389,9 @@ const saveItem = async () => {
 
 			<!-- ================= SAVE BAR ================= -->
 			<div class="sticky bottom-0 bg-white border-t mt-8 pt-4 flex justify-end">
-				<button @click="saveItem" class="btn-success">
-					Save Item
+				<button @click="saveItem" :disabled="!canSave"
+					class="btn-success disabled:opacity-50 disabled:cursor-not-allowed">
+					{{ isSaving ? 'Saving...' : 'Save Item' }}
 				</button>
 			</div>
 

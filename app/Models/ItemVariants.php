@@ -12,7 +12,6 @@ class ItemVariants extends Model
     protected $fillable = [
         'item_id',
         'variant_item_code',
-        'brand',
         'type',
         'model',
         'part_no',
@@ -20,6 +19,8 @@ class ItemVariants extends Model
         'size',
         'color',
         'material',
+        'rating',
+        'other_specs',
         'uom',
         'img1',
         'img2',

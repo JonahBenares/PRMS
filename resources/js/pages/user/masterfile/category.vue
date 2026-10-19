@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted } from 'vue'
 import axios from 'axios'
 
 import { useTable } from '@/composables/useTable'
@@ -14,7 +14,7 @@ import { Bars3Icon, PencilSquareIcon, PlusIcon, XMarkIcon } from '@heroicons/vue
 // TABLE
 // -------------------
 const {
-    items,
+    items: cat_list,
     search,
     page,
     perPage,
@@ -36,13 +36,138 @@ const isSub = ref(false)
 
 const parentCategory = ref(null)
 
-const modalItem = reactive({
+// Category add/edit
+const modalCategory = reactive({
     id: null,
-    name: ''
+    category_name: ''
+})
+const categoryError = ref('')
+
+// Subcategories created alongside a brand-new category (optional)
+const categorySubRows = ref([
+    { sub_cat_name: '', error: '' }
+])
+
+// Subcategory EDIT (single item)
+const modalSubCategory = reactive({
+    id: null,
+    sub_cat_name: ''
+})
+const subCategoryError = ref('')
+
+// Subcategory ADD (multiple rows, launched from the "+" on an existing category)
+const subCategoryRows = ref([
+    { sub_cat_name: '', error: '' }
+])
+
+// -------------------
+// HELPERS
+// -------------------
+const normalize = (str) => (str || '').trim().toLowerCase()
+
+const categoryExists = (name, excludeId = null) => {
+    return cat_list.value.some(cat =>
+        cat.id !== excludeId && normalize(cat.category_name) === normalize(name)
+    )
+}
+
+const subCategoryExists = (name, categoryId, excludeId = null) => {
+    const category = cat_list.value.find(cat => cat.id === categoryId)
+    if (!category) return false
+
+    return category.subcategories.some(sub =>
+        sub.id !== excludeId && normalize(sub.sub_cat_name) === normalize(name)
+    )
+}
+
+// Marks duplicate-within-the-list rows (case-insensitive), used for both
+// the "new category + subcategories" rows and the "add subcategories" rows.
+// existsCheck receives a trimmed name and should return true if it already
+// exists elsewhere (e.g. in the DB); pass null to skip that check.
+const validateRows = (rows, existsCheck = null) => {
+    const counts = {}
+
+    rows.forEach(row => {
+        const key = normalize(row.sub_cat_name)
+        if (!key) return
+        counts[key] = (counts[key] || 0) + 1
+    })
+
+    rows.forEach(row => {
+        const name = row.sub_cat_name.trim()
+
+        if (!name) {
+            row.error = ''
+            return
+        }
+
+        const key = normalize(name)
+
+        if (counts[key] > 1) {
+            row.error = 'Duplicate name entered.'
+        } else if (existsCheck && existsCheck(name)) {
+            row.error = 'This subcategory name already exists.'
+        } else {
+            row.error = ''
+        }
+    })
+}
+
+const validateCategorySubRows = () => validateRows(categorySubRows.value)
+
+const validateSubCategoryRows = () => validateRows(
+    subCategoryRows.value,
+    (name) => subCategoryExists(name, parentCategory.value?.id)
+)
+
+// -------------------
+// REAL-TIME VALIDATION (category / single subcategory)
+// -------------------
+watch(() => modalCategory.category_name, (val) => {
+    const name = val.trim()
+    categoryError.value = !name
+        ? ''
+        : (categoryExists(name, modalCategory.id) ? 'This category name already exists.' : '')
 })
 
-const errors = reactive({
-    name: ''
+watch(() => modalSubCategory.sub_cat_name, (val) => {
+    const name = val.trim()
+    subCategoryError.value = !name
+        ? ''
+        : (subCategoryExists(name, parentCategory.value?.id, modalSubCategory.id)
+            ? 'This subcategory name already exists.'
+            : '')
+})
+
+// -------------------
+// CAN-SAVE (drives the disabled state of the Save button in real time)
+// -------------------
+const canSave = computed(() => {
+    if (isSaving.value) return false
+
+    // Add Category (+ optional subcategories created together)
+    if (!isSub.value && !isEdit.value) {
+        const name = modalCategory.category_name.trim()
+        if (!name || categoryError.value) return false
+        return !categorySubRows.value.some(row => row.error)
+    }
+
+    // Edit Category
+    if (!isSub.value && isEdit.value) {
+        const name = modalCategory.category_name.trim()
+        return !!name && !categoryError.value
+    }
+
+    // Edit Subcategory (single)
+    if (isSub.value && isEdit.value) {
+        const name = modalSubCategory.sub_cat_name.trim()
+        return !!name && !subCategoryError.value
+    }
+
+    // Add Subcategory (multiple, standalone)
+    const hasAtLeastOneName = subCategoryRows.value.some(row => row.sub_cat_name.trim())
+    const noErrors = subCategoryRows.value.every(row => !row.error)
+    return hasAtLeastOneName && noErrors
 })
 
 // -------------------
@@ -53,8 +178,14 @@ const openAddModal = (parent = null) => {
     isSub.value = !!parent
     parentCategory.value = parent
 
-    Object.assign(modalItem, { id: null, name: '' })
-    errors.name = ''
+    if (isSub.value) {
+        subCategoryRows.value = [{ sub_cat_name: '', error: '' }]
+    } else {
+        modalCategory.id = null
+        modalCategory.category_name = ''
+        categoryError.value = ''
+        categorySubRows.value = [{ sub_cat_name: '', error: '' }]
+    }
 
     showModal.value = true
 }
@@ -64,78 +195,220 @@ const openEditModal = (item, sub = false, parent = null) => {
     isSub.value = sub
 
     if (sub) {
-        parentCategory.value = parent   // ✅ THIS FIXES IT
+        parentCategory.value = parent
+        modalSubCategory.id = item.id
+        modalSubCategory.sub_cat_name = item.sub_cat_name
+        subCategoryError.value = ''
     } else {
         parentCategory.value = null
+        modalCategory.id = item.id
+        modalCategory.category_name = item.category_name
+        categoryError.value = ''
     }
 
-    Object.assign(modalItem, {
-        id: item.id,
-        name: sub ? item.sub_cat_name : item.category_name
-    })
-
-    errors.name = ''
     showModal.value = true
 }
 
-const saveItem = async () => {
-    if (isSaving.value) return
+const addCategorySubRow = () => {
+    categorySubRows.value.push({ sub_cat_name: '', error: '' })
+    validateCategorySubRows()
+}
 
-    errors.name = ''
-    if (!modalItem.name.trim()) {
-		errors.name = isSub.value
-			? "Subcategory name is required."
-			: "Category name is required."
-		return
-	}
+const removeCategorySubRow = (index) => {
+    if (categorySubRows.value.length > 1) {
+        categorySubRows.value.splice(index, 1)
+        validateCategorySubRows()
+    }
+}
+
+const addSubCategoryRow = () => {
+    subCategoryRows.value.push({ sub_cat_name: '', error: '' })
+    validateSubCategoryRows()
+}
+
+const removeSubCategoryRow = (index) => {
+    if (subCategoryRows.value.length > 1) {
+        subCategoryRows.value.splice(index, 1)
+        validateSubCategoryRows()
+    }
+}
+
+// -------------------
+// SAVE: CATEGORY (+ optional subcategories on add)
+// -------------------
+const saveCategory = async () => {
+    categoryError.value = ''
+    const category_name = modalCategory.category_name.trim()
+
+    if (!category_name) {
+        categoryError.value = 'Category name is required.'
+        return
+    }
+
+    if (categoryExists(category_name, modalCategory.id)) {
+        categoryError.value = 'This category name already exists.'
+        return
+    }
+
+    const subNames = isEdit.value
+        ? []
+        : categorySubRows.value.map(row => row.sub_cat_name.trim()).filter(Boolean)
+
+    if (!isEdit.value) {
+        validateCategorySubRows()
+        if (categorySubRows.value.some(row => row.error)) return
+    }
 
     try {
         isSaving.value = true
 
         if (isEdit.value) {
-            if (isSub.value) {
-                await axios.put(`/api/update_subcategory/${modalItem.id}`, {
-                    sub_cat_name: modalItem.name
+            await axios.put(`/api/update_category/${modalCategory.id}`, { category_name })
+            await fetchData()
+            showModal.value = false
+        } else {
+            const res = await axios.post('/api/new_category', { category_name })
+            const newCategoryId = res.data.id
+
+            if (subNames.length) {
+                await axios.post('/api/new_subcategory', {
+                    category_id: newCategoryId,
+                    sub_cat_name: subNames
                 })
-            } else {
-                await axios.put(`/api/update_category/${modalItem.id}`, {
-                    category_name: modalItem.name
+            }
+
+            await fetchData()
+            showModal.value = false
+        }
+
+    } catch (err) {
+        if (err.response?.status === 422) {
+            const errs = err.response.data.errors
+
+            if (errs?.category_name) {
+                categoryError.value = errs.category_name[0]
+            }
+
+            if (Array.isArray(errs?.sub_cat_name)) {
+                errs.sub_cat_name.forEach((msg, i) => {
+                    if (msg && categorySubRows.value[i]) {
+                        categorySubRows.value[i].error = msg
+                    }
                 })
+            }
+
+            // Category already exists on the server but our local list hasn't
+            // caught up yet (race condition) - refresh so the real-time check
+            // sees it on the next attempt.
+            if (!errs?.category_name && !errs?.sub_cat_name) {
+                await fetchData()
             }
         } else {
-            if (isSub.value) {
-                await axios.post('/api/new_subcategory', {
-                    sub_cat_name: modalItem.name,
-                    category_id: parentCategory.value.id
-                })
-            } else {
-                await axios.post('/api/new_category', {
-                    category_name: modalItem.name
-                })
-            }
+            console.error(err)
         }
+    } finally {
+        isSaving.value = false
+    }
+}
+
+// -------------------
+// SAVE: SUBCATEGORY (EDIT - single)
+// -------------------
+const saveSubCategoryEdit = async () => {
+    subCategoryError.value = ''
+    const sub_cat_name = modalSubCategory.sub_cat_name.trim()
+
+    if (!sub_cat_name) {
+        subCategoryError.value = 'Subcategory name is required.'
+        return
+    }
+
+    if (subCategoryExists(sub_cat_name, parentCategory.value?.id, modalSubCategory.id)) {
+        subCategoryError.value = 'This subcategory name already exists.'
+        return
+    }
+
+    try {
+        isSaving.value = true
+
+        await axios.put(`/api/update_subcategory/${modalSubCategory.id}`, { sub_cat_name })
 
         await fetchData()
         showModal.value = false
 
     } catch (err) {
-		if (err.response?.status === 422) {
-			const validationErrors = err.response.data.errors
-
-			// CATEGORY
-			if (validationErrors.category_name) {
-				errors.name = validationErrors.category_name[0]
-			}
-
-			// SUBCATEGORY (if you later add unique validation)
-			if (validationErrors.sub_cat_name) {
-				errors.name = validationErrors.sub_cat_name[0]
-			}
-		} else {
-			console.error(err)
-		}
-	} finally {
+        if (err.response?.status === 422) {
+            subCategoryError.value = err.response.data.errors?.sub_cat_name?.[0]
+                ?? 'This subcategory name already exists.'
+        } else {
+            console.error(err)
+        }
+    } finally {
         isSaving.value = false
+    }
+}
+
+// -------------------
+// SAVE: SUBCATEGORY (ADD - multiple)
+// -------------------
+const saveSubCategoriesBulk = async () => {
+    validateSubCategoryRows()
+
+    let hasError = subCategoryRows.value.some(row => row.error)
+
+    subCategoryRows.value.forEach(row => {
+        if (!row.sub_cat_name.trim() && !row.error) {
+            row.error = 'Subcategory name is required.'
+            hasError = true
+        }
+    })
+
+    if (hasError) return
+
+    try {
+        isSaving.value = true
+
+        const sub_cat_name = subCategoryRows.value.map(row => row.sub_cat_name.trim())
+
+        await axios.post('/api/new_subcategory', {
+            category_id: parentCategory.value.id,
+            sub_cat_name
+        })
+
+        await fetchData()
+        showModal.value = false
+
+    } catch (err) {
+        if (err.response?.status === 422) {
+            const serverErrors = err.response.data.errors?.sub_cat_name
+
+            if (Array.isArray(serverErrors)) {
+                serverErrors.forEach((msg, i) => {
+                    if (msg && subCategoryRows.value[i]) {
+                        subCategoryRows.value[i].error = msg
+                    }
+                })
+            }
+        } else {
+            console.error(err)
+        }
+    } finally {
+        isSaving.value = false
+    }
+}
+
+// -------------------
+// SAVE: DISPATCH
+// -------------------
+const saveItem = async () => {
+    if (isSaving.value || !canSave.value) return
+
+    if (!isSub.value) {
+        await saveCategory()
+    } else if (isEdit.value) {
+        await saveSubCategoryEdit()
+    } else {
+        await saveSubCategoriesBulk()
     }
 }
 </script>
@@ -195,7 +468,7 @@ const saveItem = async () => {
 						</thead>
 
 						<tbody class="divide-y">
-							<template v-for="category in items" :key="category.id">
+							<template v-for="category in cat_list" :key="category.id">
 								<!-- Category -->
 								<tr class="font-medium">
 									<td class="px-6 py-2 text-gray-800">
@@ -236,7 +509,7 @@ const saveItem = async () => {
 									</td>
 								</tr>
 							</template>
-							<tr v-if="!loading && items.length === 0">
+							<tr v-if="!loading && cat_list.length === 0">
 								<td colspan="2" class="py-10 text-center text-gray-500">
 									No categories found.
 								</td>
@@ -273,6 +546,7 @@ const saveItem = async () => {
 			<XMarkIcon class="w-5 h-5"/>
 			</template>
 
+			<!-- Parent category (read-only, shown for subcategory modals) -->
 			<div v-if="isSub">
 				<label class="text-sm font-medium">Category</label>
 				<input
@@ -283,19 +557,116 @@ const saveItem = async () => {
 				/>
 			</div>
 
-			<!-- Subcategory / Category Name -->
-			<div>
-				<label class="text-sm font-medium">
-				{{ isSub ? 'Subcategory' : 'Category' }} Name
-				</label>
+			<!-- CATEGORY: add (name + optional subcategories created together) -->
+			<div v-if="!isSub && !isEdit">
+				<label class="text-sm font-medium">Category Name</label>
 				<input
-				v-model="modalItem.name"
-				:class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', errors.name ? 'input-error' : '']"
-				placeholder="Enter name"
+				v-model="modalCategory.category_name"
+				:class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', categoryError ? 'input-error' : '']"
+				placeholder="Enter category name"
 				/>
-				<span v-if="errors.name" class="text-red-500 text-xs">
-				{{ errors.name }}
+				<span v-if="categoryError" class="text-red-500 text-xs">
+				{{ categoryError }}
 				</span>
+
+				<div class="mt-4">
+					<label class="text-sm font-medium">Subcategories (optional)</label>
+
+					<div
+					v-for="(row, index) in categorySubRows"
+					:key="index"
+					class="mt-2">
+						<div class="flex items-center gap-2">
+							<input
+							v-model="row.sub_cat_name"
+							@input="validateCategorySubRows"
+							:class="['w-full border rounded-lg px-3 py-2 text-sm', row.error ? 'input-error' : '']"
+							placeholder="Enter subcategory name"
+							/>
+							<button
+							v-if="categorySubRows.length > 1"
+							@click="removeCategorySubRow(index)"
+							type="button"
+							class="p-2 rounded-md text-red-500 hover:bg-red-50 shrink-0">
+							<XMarkIcon class="w-4 h-4"/>
+							</button>
+						</div>
+						<span v-if="row.error" class="text-red-500 text-xs">
+						{{ row.error }}
+						</span>
+					</div>
+
+					<button
+					@click="addCategorySubRow"
+					type="button"
+					class="mt-3 inline-flex items-center gap-1 text-sm text-blue-600 hover:text-blue-700">
+					<PlusIcon class="w-4 h-4"/>
+					Add subcategory
+					</button>
+				</div>
+			</div>
+
+			<!-- CATEGORY: edit (name only) -->
+			<div v-else-if="!isSub && isEdit">
+				<label class="text-sm font-medium">Category Name</label>
+				<input
+				v-model="modalCategory.category_name"
+				:class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', categoryError ? 'input-error' : '']"
+				placeholder="Enter category name"
+				/>
+				<span v-if="categoryError" class="text-red-500 text-xs">
+				{{ categoryError }}
+				</span>
+			</div>
+
+			<!-- SUBCATEGORY: edit (single) -->
+			<div v-else-if="isEdit">
+				<label class="text-sm font-medium">Subcategory Name</label>
+				<input
+				v-model="modalSubCategory.sub_cat_name"
+				:class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', subCategoryError ? 'input-error' : '']"
+				placeholder="Enter subcategory name"
+				/>
+				<span v-if="subCategoryError" class="text-red-500 text-xs">
+				{{ subCategoryError }}
+				</span>
+			</div>
+
+			<!-- SUBCATEGORY: add (multiple) -->
+			<div v-else>
+				<label class="text-sm font-medium">Subcategory Name(s)</label>
+
+				<div
+				v-for="(row, index) in subCategoryRows"
+				:key="index"
+				class="mt-2">
+					<div class="flex items-center gap-2">
+						<input
+						v-model="row.sub_cat_name"
+						@input="validateSubCategoryRows"
+						:class="['w-full border rounded-lg px-3 py-2 text-sm', row.error ? 'input-error' : '']"
+						placeholder="Enter subcategory name"
+						/>
+						<button
+						v-if="subCategoryRows.length > 1"
+						@click="removeSubCategoryRow(index)"
+						type="button"
+						class="p-2 rounded-md text-red-500 hover:bg-red-50 shrink-0">
+						<XMarkIcon class="w-4 h-4"/>
+						</button>
+					</div>
+					<span v-if="row.error" class="text-red-500 text-xs">
+					{{ row.error }}
+					</span>
+				</div>
+
+				<button
+				@click="addSubCategoryRow"
+				type="button"
+				class="mt-3 inline-flex items-center gap-1 text-sm text-blue-600 hover:text-blue-700">
+				<PlusIcon class="w-4 h-4"/>
+				Add another subcategory
+				</button>
 			</div>
 
 			<template #footer>
@@ -309,8 +680,8 @@ const saveItem = async () => {
 
 			<button
 			@click="saveItem"
-			class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg"
-			:disabled="isSaving">
+			class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+			:disabled="isSaving || !canSave">
 			{{ isSaving ? 'Saving...' : 'Save' }}
 			</button>
 

@@ -15,7 +15,6 @@ return new class extends Migration
             $table->id();
             $table->integer('item_id')->default(0);
             $table->string('variant_item_code')->nullable();
-            $table->string('brand')->nullable();
             $table->string('uom')->nullable();
             $table->string('type')->nullable();
             $table->string('model')->nullable();
@@ -23,6 +22,8 @@ return new class extends Migration
             $table->string('size')->nullable();
             $table->string('color')->nullable();
             $table->string('material')->nullable();
+            $table->string('rating')->nullable();
+            $table->text('other_specs')->nullable();
             $table->string('img1')->nullable();
             $table->string('img2')->nullable();
             $table->string('img3')->nullable();

@@ -32,13 +32,25 @@ class CategoryController extends Controller
     public function store_category(Request $request)
     {
         $request->validate([
-            'category_name' => 'required|string|max:255|unique:category,category_name',
-        ], [
-            'category_name.unique' => 'This category name already exists. Please enter a unique name.',
+            'category_name' => 'required|string|max:255',
         ]);
 
+        $category_name = trim($request->category_name);
+
+        $exists = Category::whereRaw('LOWER(category_name) = ?', [strtolower($category_name)])
+            ->exists();
+
+        if ($exists) {
+            return response()->json([
+                'message' => 'Validation failed.',
+                'errors' => [
+                    'category_name' => ["\"$category_name\" already exists. Please enter a unique name."]
+                ]
+            ], 422);
+        }
+
         $category = Category::create([
-            'category_name' => $request->category_name
+            'category_name' => $category_name
         ]);
 
         return response()->json($category, 201);
@@ -47,62 +59,122 @@ class CategoryController extends Controller
     // Update Category
     public function update_category(Request $request, $id)
     {
+        $category = Category::findOrFail($id);
+
         $request->validate([
-            'category_name' => 'required|string|max:255|unique:category,category_name',
-        ],[
-           'category_name.unique' => 'This category name already exists. Please enter a unique name.',
+            'category_name' => 'required|string|max:255',
         ]);
 
-        $category = Category::findOrFail($id);
+        $category_name = trim($request->category_name);
+
+        $exists = Category::where('id', '!=', $id)
+            ->whereRaw('LOWER(category_name) = ?', [strtolower($category_name)])
+            ->exists();
+
+        if ($exists) {
+            return response()->json([
+                'message' => 'Validation failed.',
+                'errors' => [
+                    'category_name' => ["\"$category_name\" already exists. Please enter a unique name."]
+                ]
+            ], 422);
+        }
+
         $category->update([
-            'category_name' => $request->category_name
+            'category_name' => $category_name
         ]);
 
         return response()->json($category, 200);
     }
 
-    // Create Subcategory
-    // public function store_subcategory(Request $request)
-    // {
-    //     $request->validate([
-    //         'sub_cat_name' => 'required|string|max:255',
-    //         'category_id' => 'required|exists:categories,id'
-    //     ]);
-
-    //     $sub = SubCategory::create([
-    //         'sub_cat_name' => $request->sub_cat_name,
-    //         'category_id' => $request->category_id
-    //     ]);
-
-    //     return response()->json($sub, 201);
-    // }
-
-    public function store_subcategory(Request $request){
-        $validated = $request->validate([
-            'sub_cat_name' => 'required|string|max:255|unique:sub_category,sub_cat_name',
-            'category_id'  => 'required|exists:category,id',
-        ], [
-            'sub_cat_name.unique' => 'This subcategory name already exists. Please enter a unique name.',
+    // Create Subcategory (accepts one or many names for the same category)
+    public function store_subcategory(Request $request)
+    {
+        $request->validate([
+            'category_id'    => 'required|exists:category,id',
+            'sub_cat_name'   => 'required|array|min:1',
+            'sub_cat_name.*' => 'required|string|max:255',
         ]);
 
-        SubCategory::create($validated);
+        $categoryId = $request->category_id;
+        $names = array_map('trim', $request->sub_cat_name);
 
-        return response()->json(['message' => 'Subcategory created'], 201);
+        // One error slot per submitted row, aligned by index so the
+        // frontend can map each message back to the row that caused it.
+        $rowErrors = array_fill(0, count($names), null);
+        $seen = [];
+
+        foreach ($names as $index => $name) {
+            $key = strtolower($name);
+
+            // Duplicate within the same submission
+            if (isset($seen[$key])) {
+                $rowErrors[$index] = "Duplicate name entered: \"$name\".";
+                continue;
+            }
+            $seen[$key] = true;
+
+            // Duplicate against existing subcategories in this category
+            $exists = SubCategory::where('category_id', $categoryId)
+                ->whereRaw('LOWER(sub_cat_name) = ?', [$key])
+                ->exists();
+
+            if ($exists) {
+                $rowErrors[$index] = "\"$name\" already exists in this category.";
+            }
+        }
+
+        if (array_filter($rowErrors, fn ($msg) => $msg !== null)) {
+            return response()->json([
+                'message' => 'Validation failed.',
+                'errors' => [
+                    'sub_cat_name' => $rowErrors
+                ]
+            ], 422);
+        }
+
+        $created = [];
+        foreach ($names as $name) {
+            $created[] = SubCategory::create([
+                'sub_cat_name' => $name,
+                'category_id' => $categoryId,
+            ]);
+        }
+
+        return response()->json([
+            'message' => 'Subcategories created successfully.',
+            'data' => $created
+        ], 201);
     }
 
     // Update Subcategory
     public function update_subcategory(Request $request, $id)
     {
-        $request->validate([
-            'sub_cat_name' => 'required|string|max:255|unique:sub_category,sub_cat_name',
-        ],[
-           'sub_cat_name.unique' => 'This subcategory name already exists. Please enter a unique name.',
-        ]);
-
         $sub = SubCategory::findOrFail($id);
 
-        $sub->sub_cat_name = $request->sub_cat_name;
+        $request->validate([
+            'sub_cat_name' => 'required|string|max:255',
+        ]);
+
+        $sub_cat_name = trim($request->sub_cat_name);
+
+        $exists = SubCategory::where('category_id', $sub->category_id)
+            ->where('id', '!=', $id)
+            ->whereRaw('LOWER(sub_cat_name) = ?', [strtolower($sub_cat_name)])
+            ->exists();
+
+        if ($exists) {
+            return response()->json([
+                'message' => 'Validation failed.',
+                'errors' => [
+                    'sub_cat_name' => ["\"$sub_cat_name\" already exists in this category."]
+                ]
+            ], 422);
+        }
+
+        $sub->sub_cat_name = $sub_cat_name;
         $sub->save();
+
         return response()->json($sub, 200);
     }
 

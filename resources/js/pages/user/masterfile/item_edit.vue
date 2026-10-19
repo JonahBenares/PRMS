@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted, computed } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import axios from "axios";
 import { XMarkIcon, PlusIcon } from "@heroicons/vue/24/solid";
 import navigation from "@/components/layouts/navigation.vue";
@@ -8,7 +8,12 @@ import pageCard from "@/components/card.vue";
 
 /* ------------------- STATE ------------------- */
 const route = useRoute();
+const router = useRouter();
 const itemId = ref(route.params.id || null);
+
+const goBack = () => {
+	router.push("/masterfile/items");
+};
 
 const itemCode = ref("");
 const itemDescription = ref("");
@@ -47,6 +52,8 @@ const loadItem = async (id) => {
 		color: v.color,
 		material: v.material,
 		uom: v.uom,
+		rating: v.rating,
+		otherSpecs: v.other_specs,
 		images: [
 			{ url: v.img1 ? `/storage/items/${v.img1}` : "" },
 			{ url: v.img2 ? `/storage/items/${v.img2}` : "" },
@@ -80,6 +87,8 @@ const addVariant = () => {
 		color: "",
 		material: "",
 		uom: "",
+		rating: "",
+		otherSpecs: "",
 		images: [{ url: "" }, { url: "" }, { url: "" }],
 		isNew: true,
 		readonly: false
@@ -106,7 +115,7 @@ const deleteVariant = (index) => {
 	let seq = existingMax + 1;
 	variants.value.forEach(v => {
 		if (v.isNew) {
-			v.variant_item_code = `${itemCode.value}-${String(seq).padStart(4, "0")}`;
+			v.variant_item_code = `${itemCode.value}-${String(seq).padStart(3, "0")}`;
 			seq++;
 		}
 	});
@@ -147,6 +156,8 @@ const saveNewVariants = async () => {
 		formData.append(`variants[${i}][color]`, v.color || "");
 		formData.append(`variants[${i}][material]`, v.material || "");
 		formData.append(`variants[${i}][uom]`, v.uom || "");
+		formData.append(`variants[${i}][rating]`, v.rating || "");
+		formData.append(`variants[${i}][otherSpecs]`, v.otherSpecs || "");
 
 		v.images.forEach((img, idx) => {
 			if (img.file) {
@@ -155,17 +166,15 @@ const saveNewVariants = async () => {
 		});
 	});
 
-	const res = await axios.post(
+	await axios.post(
 		`/api/items/${itemId.value}/variants`,
 		formData,
 		{ headers: { "Content-Type": "multipart/form-data" } }
 	);
 
-	// ✅ IMPORTANT PART
-	newVariants.forEach(v => {
-		v.isNew = false;
-		v.readonly = true;
-	});
+	// Refresh from the server so newly created variants get their real
+	// ids and their images point at the stored files instead of blob URLs.
+	await loadItem(itemId.value);
 };
 </script>
 
@@ -252,6 +261,11 @@ const saveNewVariants = async () => {
 					<div class="p-4 grid md:grid-cols-3 gap-4">
 
 						<div>
+							<label class="form-label">Brand</label>
+							<input v-model="variant.brand" class="form-input" :readonly="variant.readonly" />
+						</div>
+
+						<div>
 							<label class="form-label">Part No</label>
 							<input v-model="variant.partNo" class="form-input" :readonly="variant.readonly" />
 						</div>
@@ -286,10 +300,9 @@ const saveNewVariants = async () => {
 							<input v-model="variant.uom" class="form-input" :readonly="variant.readonly" />
 						</div>
 
-						<!-- NEW FIELDS -->
 						<div>
 							<label class="form-label">Rating</label>
-							<input class="form-input" :readonly="variant.readonly" />
+							<input v-model="variant.rating" class="form-input" :readonly="variant.readonly" />
 						</div>
 
 					</div>
@@ -297,8 +310,8 @@ const saveNewVariants = async () => {
 					<!-- Other Specs -->
 					<div class="px-4 pb-4">
 						<label class="form-label">Other Specs</label>
-						<textarea class="form-input" rows="3" :readonly="variant.readonly">
-				</textarea>
+						<textarea v-model="variant.otherSpecs" class="form-input" rows="3"
+							:readonly="variant.readonly"></textarea>
 					</div>
 
 					<!-- Images -->
