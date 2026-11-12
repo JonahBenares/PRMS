@@ -36,7 +36,7 @@ const routes = [
         name: 'home',
         component: home,
         meta:{
-            requiresAuth:false
+            requiresAuth:true
         }
     },
     {
@@ -76,6 +76,9 @@ const routes = [
     {
         path:'/masterfile/employee',
         component: employee_list,
+        meta:{
+            requiresAuth:true
+        }
     },
     {
         path:'/masterfile/users',

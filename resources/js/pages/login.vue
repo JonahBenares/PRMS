@@ -1,34 +1,52 @@
 <script setup>
 import { reactive, ref } from "vue";
 import { useRouter } from "vue-router";
-import { ExclamationCircleIcon, EyeIcon, EyeSlashIcon } from '@heroicons/vue/24/solid';
+import {
+    ExclamationCircleIcon,
+    EyeIcon,
+    EyeSlashIcon
+} from '@heroicons/vue/24/solid';
 
 const router = useRouter();
 
-let form = reactive({
+const form = reactive({
     email: '',
     password: '',
 });
 
-let error = ref('');
-let loading = ref(false);
-let showPassword = ref(false);
+const error = ref('');
+const loading = ref(false);
+const showPassword = ref(false);
 
 const login = async () => {
     loading.value = true;
     error.value = '';
 
     try {
-        let response = await axios.post('/api/login_process', form);
+        const response = await axios.post('/api/login_process', form, {
+            headers: {
+                'Accept': 'application/json'
+            }
+        });
 
         if (response.data.success) {
             localStorage.setItem('token', response.data.data.token);
+            localStorage.setItem('name', response.data.data.name);
+
             router.push('/create_pr');
         } else {
             error.value = response.data.message;
         }
+
     } catch (err) {
-        error.value = "An error occurred. Please try again.";
+        if (err.response?.status === 401) {
+            error.value = 'Invalid email or password.';
+        } else if (err.response?.status === 422) {
+            error.value = 'Please check your email and password.';
+        } else {
+            error.value = 'An error occurred. Please try again.';
+        }
+
     } finally {
         loading.value = false;
     }

@@ -1,9 +1,11 @@
 <script setup>
-import { data } from "jquery";
 import { ref, onMounted, onUnmounted } from "vue";
 import { useRouter } from 'vue-router';
+
 const router = useRouter();
-let credentials = ref([]);
+
+const credentials = ref({});
+const loading = ref(false);
 
 const mobileMenuOpen = ref(false);
 const masterfileOpen = ref(false);
@@ -11,78 +13,140 @@ const profileOpen = ref(false);
 const masterfileRef = ref(null);
 const profileRef = ref(null);
 
-
-onMounted(async () => {
-	getDashboard();
+onMounted(() => {
+    getDashboard();
 });
 
+// Check whether the token is still valid
 const getDashboard = async () => {
-    const token = localStorage.getItem('token'); // Get token
+    const token = localStorage.getItem('token');
+
     if (!token) {
-        router.push('/');
+        router.replace('/');
         return;
     }
 
-    const response = await fetch(`/api/dashboard`, {
-        headers: {
-            'Authorization': `Bearer ${token}`, // Pass the token
-            'Accept': 'application/json'
+    try {
+        const response = await fetch('/api/dashboard', {
+            headers: {
+                'Authorization': `Bearer ${token}`,
+                'Accept': 'application/json'
+            }
+        });
+
+        if (response.status === 401 || response.status === 403) {
+            forceLogout();
+            return;
         }
-    });
 
-    credentials.value = await response.json();
+        if (!response.ok) {
+            throw new Error('Unable to verify session.');
+        }
 
-    if (!credentials.value.name) {
-        alert('You have been logged out due to inactivity.')
-        localStorage.removeItem('token');
-        router.push('/');
+        credentials.value = await response.json();
+
+        if (!credentials.value.name) {
+            forceLogout();
+        }
+
+    } catch (error) {
+        console.error('Session check failed:', error);
     }
 };
 
+// Clear expired session
+const forceLogout = () => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('name');
+
+    credentials.value = {};
+
+    alert('You have been logged out due to inactivity.');
+
+    router.replace('/');
+};
 
 const masterfileLinks = [
-	{ text: "Category", href: "/masterfile/category" },
-  	{ text: "Items", href: "/masterfile/items" },
-	{ text: "Department", href: "/masterfile/department" },
-	{ text: "Enduse", href: "/masterfile/enduse" },
-	{ text: "Purpose", href: "/masterfile/purpose" },
-	{ text: "Employee", href: "/masterfile/employee" },
-	{ text: "Users", href: "/masterfile/users" },
-	{ text: "Location PR", href: "/masterfile/location_pr" },
-	{ text: "Company", href: "/masterfile/company" },
-	{ text: "Qualifier", href: "/masterfile/qualifier" },
-	{ text: "Signatories", href: "/masterfile/signatories" },
+    { text: "Category", href: "/masterfile/category" },
+    { text: "Items", href: "/masterfile/items" },
+    { text: "Department", href: "/masterfile/department" },
+    { text: "Enduse", href: "/masterfile/enduse" },
+    { text: "Purpose", href: "/masterfile/purpose" },
+    { text: "Employee", href: "/masterfile/employee" },
+    { text: "Users", href: "/masterfile/users" },
+    { text: "Location PR", href: "/masterfile/location_pr" },
+    { text: "Company", href: "/masterfile/company" },
+    { text: "Qualifier", href: "/masterfile/qualifier" },
+    { text: "Signatories", href: "/masterfile/signatories" },
 ];
 
 function toggleMasterfile() {
-  masterfileOpen.value = !masterfileOpen.value;
-  if (masterfileOpen.value) profileOpen.value = false;
+    masterfileOpen.value = !masterfileOpen.value;
+
+    if (masterfileOpen.value) {
+        profileOpen.value = false;
+    }
 }
+
 function toggleProfile() {
-  profileOpen.value = !profileOpen.value;
-  if (profileOpen.value) masterfileOpen.value = false;
+    profileOpen.value = !profileOpen.value;
+
+    if (profileOpen.value) {
+        masterfileOpen.value = false;
+    }
 }
 
 // Detect click outside
 function useClickOutside(elRef, callback) {
-  const handler = (e) => {
-    if (elRef.value && !elRef.value.contains(e.target)) callback();
-  };
-  onMounted(() => document.addEventListener("click", handler));
-  onUnmounted(() => document.removeEventListener("click", handler));
+    const handler = (e) => {
+        if (elRef.value && !elRef.value.contains(e.target)) {
+            callback();
+        }
+    };
+
+    onMounted(() => document.addEventListener("click", handler));
+    onUnmounted(() => document.removeEventListener("click", handler));
 }
 
-useClickOutside(masterfileRef, () => (masterfileOpen.value = false));
-useClickOutside(profileRef, () => (profileOpen.value = false));
+useClickOutside(masterfileRef, () => {
+    masterfileOpen.value = false;
+});
 
+useClickOutside(profileRef, () => {
+    profileOpen.value = false;
+});
 
+// LOGOUT
 const logout = async () => {
-	loading.value = true;
-	setTimeout(() => {
-		localStorage.removeItem('token');
-		router.push('/');
-		loading.value = false;
-	}, 1500);
+    if (loading.value) return;
+
+    loading.value = true;
+
+    try {
+        const token = localStorage.getItem('token');
+
+        if (token) {
+            await fetch('/api/logout', {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Bearer ${token}`,
+                    'Accept': 'application/json'
+                }
+            });
+        }
+
+    } catch (error) {
+        console.error('Logout error:', error);
+
+    } finally {
+        localStorage.removeItem('token');
+        localStorage.removeItem('name');
+
+        credentials.value = {};
+        loading.value = false;
+
+        router.replace('/');
+    }
 };
 </script>
 
@@ -171,7 +235,7 @@ const logout = async () => {
 						>
 							<a href="#" class="block px-4 py-2 text-gray-700 hover:bg-gray-100 transition-all">Settings</a>
 							<a href="/change_password/" class="block px-4 py-2 text-gray-700 hover:bg-gray-100 transition-all">Change Password</a>
-							<a href="/" class="block px-4 py-2 text-red-600 hover:bg-gray-100 transition-all">Logout</a>
+							<a href="#" @click.prevent="logout" class="block px-4 py-2 text-red-600 hover:bg-gray-100 transition-all">Logout</a>
 						</div>
 						</transition>
 					</div>

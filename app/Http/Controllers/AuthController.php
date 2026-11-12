@@ -3,89 +3,130 @@
 namespace App\Http\Controllers;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Cache;
 use App\Models\User;
 
 use Illuminate\Http\Request;
 
 class AuthController extends Controller
 {
-    public function login_form(){
-        $formData = [
-            'email'=>null,
-            'password'=> null,
-        ];
+    private const SESSION_TIMEOUT = 30;
 
-        return response()->json($formData);
-   }
+    public function login_form()
+    {
+        return response()->json([
+            'email' => null,
+            'password' => null,
+        ]);
+    }
 
-   public function login_process(Request $request){
-        $credentials = [
-            'email' => $request->email,
-            'password' => $request->password,
-        ];
+    // LOGIN
 
-         if (Auth::attempt($credentials)) {
-            //$user = User::where('email', $request->email)->first();
-            $user = $request->user();
-           $success['token'] = $user->createToken('MyApp')->plainTextToken;
-           $success['name'] = $user->name;
+    public function login_process(Request $request)
+    {
+        $request->validate([
+            'email' => 'required|email',
+            'password' => 'required',
+        ]);
 
-           $response = [
-                'success' => true,
-                'data' => $success,
-                'message' => 'User login successfully'
-           ];
+        $credentials = $request->only('email', 'password');
 
-           return response()->json($response, 200);
-         } else {
-
-            $response = [
+        if (!Auth::attempt($credentials)) {
+            return response()->json([
                 'success' => false,
-                'message' => 'Unauthorized'
-           ];
-           
-           return response()->json($response,200);     
+                'message' => 'Unauthorized',
+            ], 401);
         }
-    }
 
-    public function dashboard(Request $request){
-        $user = $request->user(); // Will work if token is passed in headers
-        if ($user) {
-            return response()->json([
+        // Regenerate session ID after successful login
+        $request->session()->regenerate();
+
+        $user = Auth::user();
+
+        return response()->json([
+            'success' => true,
+            'data' => [
                 'name' => $user->name,
-                'temp_password' => $user->temp_password,
-            ]);
-        } else {
+            ],
+            'message' => 'User login successfully',
+        ], 200);
+    }
+
+    // DASHBOARD
+    public function dashboard(Request $request)
+    {
+        $user = $request->user();
+
+        return response()->json([
+            'name' => $user->name,
+            'temp_password' => $user->temp_password,
+        ]);
+    }
+
+    // CHANGE PASSWORD FORM
+    public function change_password(Request $request)
+    {
+        $user = $request->user();
+
+        return response()->json([
+            'id' => $user->id,
+            'name' => $user->name,
+        ]);
+    }
+
+    // CREATE CREDENTIAL FORM
+    public function create_credential(Request $request)
+    {
+        return response()->json([
+            'new_password' => '',
+            'confirm_password' => '',
+        ]);
+    }
+
+    // EDIT PASSWORD
+    public function edit_password(Request $request)
+    {
+        $user = $request->user();
+
+        if (!$user || $user->change_password != 0) {
             return response()->json([
-                'name' => '',
-                'temp_password' => '',
-            ]);
+                'success' => false,
+                'message' => 'Unauthorized password change.',
+            ], 403);
         }
+
+        $request->validate([
+            'password' => 'required|string|min:8',
+        ]);
+
+        $user->update([
+            'password' => Hash::make($request->password),
+            'temp_password' => null,
+            'change_password' => 1,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Password updated successfully.',
+        ]);
     }
 
-   public function change_password(){
-        $credentials=[
-            'id' => Auth::user()->id,
-            'name' => Auth::user()->name,
-        ];
-        return response()->json($credentials);
-    }
+    // LOGOUT
+    public function logout(Request $request)
+    {
+        $user = $request->user();
 
-    public function create_credential(Request $request){
-        $formData=[
-            'new_password'=>'',
-            'confirm_password'=>'',
-        ];
-        return response()->json($formData);
-    }
+        if ($user && $user->currentAccessToken()) {
+            $token = $user->currentAccessToken();
 
-    public function edit_password(Request $request){
-        $employees=User::where('id',$request->user_id)->where('change_password','=',0)->first();
-        $validated=[
-            'password' => $request->password,
-            'temp_password'=>null,
-            'change_password'=>1
-        ];
-        $employees->update($validated);
+            Cache::forget('token_activity_' . $token->getKey());
+
+            $token->delete();
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Logged out successfully.',
+        ]);
     }
 }
