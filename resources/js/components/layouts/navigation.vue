@@ -68,15 +68,15 @@ const forceLogout = () => {
 
 const masterfileLinks = [
     { text: "Category", href: "/masterfile/category" },
+	{ text: "Company", href: "/masterfile/company" },
+	{ text: "Department", href: "/masterfile/department" },
+	{ text: "Employee", href: "/masterfile/employee" },
+	{ text: "Enduse", href: "/masterfile/enduse" },
     { text: "Items", href: "/masterfile/items" },
-    { text: "Department", href: "/masterfile/department" },
-    { text: "Enduse", href: "/masterfile/enduse" },
+	/*{ text: "Location PR", href: "/masterfile/location_pr" },*/
     { text: "Purpose", href: "/masterfile/purpose" },
-    { text: "Employee", href: "/masterfile/employee" },
-    { text: "Users", href: "/masterfile/users" },
-    { text: "Location PR", href: "/masterfile/location_pr" },
-    { text: "Company", href: "/masterfile/company" },
     { text: "Qualifier", href: "/masterfile/qualifier" },
+    { text: "Users", href: "/masterfile/users" },
     { text: "Signatories", href: "/masterfile/signatories" },
 ];
 

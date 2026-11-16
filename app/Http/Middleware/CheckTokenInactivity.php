@@ -9,7 +9,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 class CheckTokenInactivity
 {
-    private const SESSION_TIMEOUT = 30;
+    private const SESSION_TIMEOUT = 120;
 
     public function handle(Request $request, Closure $next): Response
     {

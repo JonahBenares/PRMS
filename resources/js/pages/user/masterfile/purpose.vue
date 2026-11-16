@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, onMounted, watch } from "vue";
+import { ref, reactive, computed, onMounted, watch } from "vue";
 import axios from "axios";
 import { Bars3Icon, PlusIcon, ExclamationTriangleIcon, XMarkIcon, PencilSquareIcon } from '@heroicons/vue/24/solid';
 import searchbox from '@/composables/searchbox.vue';
@@ -10,7 +10,7 @@ import modal from "@/components/modal.vue";
 // -------------------
 // Table state
 // -------------------
-const items = ref([])
+const purposes = ref([])
 const search = ref('')
 const page = ref(1)
 const perPage = ref(10)
@@ -25,7 +25,7 @@ const isSaving = ref(false)
 const showModal = ref(false)
 const showDeleteModal = ref(false)
 const isEdit = ref(false)
-const modalItem = reactive({ id: null, purpose_name: "" })
+const modalPurpose = reactive({ id: null, purpose_name: "" })
 const errors = reactive({ purpose_name: "" })
 
 // -------------------
@@ -41,15 +41,14 @@ const fetchData = async () => {
                 search: search.value.trim()
             }
         })
-        console.log("API Response:", response.data)
 
         // Assign directly if API returns array
-        items.value = response.data
+        purposes.value = response.data.data
         total.value = response.data.length
         lastPage.value = 1
     } catch (err) {
         console.error(err)
-        items.value = []
+        purposes.value = []
         total.value = 0
         lastPage.value = 0
     } finally {
@@ -65,20 +64,49 @@ watch(page, () => fetchData())
 watch(perPage, () => { page.value = 1; fetchData() })
 
 // -------------------
-// Modals
+// HELPERS
+// -------------------
+const normalize = (str) => (str || '').trim().toLowerCase()
+
+const purposeNameExists = (name, excludeId = null) =>
+    purposes.value.some(purpose =>
+        purpose.id !== excludeId && normalize(purpose.purpose_name) === normalize(name)
+    )
+
+// -------------------
+// REAL-TIME VALIDATION
+// -------------------
+watch(() => modalPurpose.purpose_name, (val) => {
+    const name = (val || '').trim()
+    errors.purpose_name = !name
+        ? ''
+        : (purposeNameExists(name, modalPurpose.id) ? 'This purpose name already exists.' : '')
+})
+
+// -------------------
+// CAN-SAVE (drives the Save button's disabled state in real time)
+// -------------------
+const canSave = computed(() => {
+    if (isSaving.value) return false
+
+    const name = (modalPurpose.purpose_name || '').trim()
+
+    return !!name && !errors.purpose_name
+})
+
+// -------------------
+// MODAL ACTIONS
 // -------------------
 const openAddModal = () => {
     isEdit.value = false
-    modalItem.id = null
-    modalItem.purpose_name = ""
+    Object.assign(modalPurpose, { id: null, purpose_name: "" })
     errors.purpose_name = ""
     showModal.value = true
 }
 
-const openEditModal = (item) => {
+const openEditModal = (purpose) => {
     isEdit.value = true
-    modalItem.id = item.id
-    modalItem.purpose_name = item.purpose_name
+    Object.assign(modalPurpose, { id: purpose.id, purpose_name: purpose.purpose_name })
     errors.purpose_name = ""
     showModal.value = true
 }
@@ -86,53 +114,70 @@ const openEditModal = (item) => {
 const closeModal = () => showModal.value = false
 
 // -------------------
-// Save
+// SAVE
 // -------------------
 const savePurpose = async () => {
+    if (isSaving.value) return
+
     errors.purpose_name = ""
-    if (!modalItem.purpose_name.trim()) {
+
+    const purpose_name = (modalPurpose.purpose_name || '').trim()
+
+    if (!purpose_name) {
         errors.purpose_name = "Purpose name is required."
         return
     }
 
-    isSaving.value = true
+    if (purposeNameExists(purpose_name, modalPurpose.id)) {
+        errors.purpose_name = "This purpose name already exists."
+        return
+    }
+
+    const payload = { purpose_name }
+
     try {
+        isSaving.value = true
+
         if (isEdit.value) {
-            await axios.put(`/api/purposes/${modalItem.id}`, { purpose_name: modalItem.purpose_name })
+            await axios.put(`/api/purposes/${modalPurpose.id}`, payload)
         } else {
-            await axios.post('/api/purposes', { purpose_name: modalItem.purpose_name })
+            await axios.post('/api/purposes', payload)
         }
 
         await fetchData()
         showModal.value = false
     } catch (err) {
-        if (err.response?.data?.errors) {
-            const backendErrors = err.response.data.errors
+        if (err.response?.status === 422) {
+            const backendErrors = err.response.data.errors || {}
 
             Object.keys(backendErrors).forEach(key => {
-                errors[key] = backendErrors[key][0] // get FIRST message only
+                if (key in errors) errors[key] = backendErrors[key][0] // first message only
             })
+
+            // Server says duplicate but local list was stale -> refresh
+            if (!Object.keys(backendErrors).length) await fetchData()
+        } else {
+            console.error(err)
         }
-        console.error(err)
     } finally {
         isSaving.value = false
     }
 }
 
 // -------------------
-// Delete
+// DELETE
 // -------------------
-const openDeleteModal = (item) => {
-    modalItem.id = item.id
-    modalItem.purpose_name = item.purpose_name
+const openDeleteModal = (purpose) => {
+    modalPurpose.id = purpose.id
+    modalPurpose.purpose_name = purpose.purpose_name
     showDeleteModal.value = true
 }
 
 const closeDeleteModal = () => showDeleteModal.value = false
 
-const deleteItem = async () => {
+const deletePurpose = async () => {
     try {
-        await axios.delete(`/api/purposes/${modalItem.id}`)
+        await axios.delete(`/api/purposes/${modalPurpose.id}`)
         await fetchData()
         showDeleteModal.value = false
     } catch (err) {
@@ -145,36 +190,31 @@ const deleteItem = async () => {
 // -------------------
 onMounted(fetchData)
 </script>
+
 <template>
-	<navigation>
-		<section class="items-center justify-center py-8 fade-up">
-            <div class="bg-white border border-white/20 rounded-2xl shadow-xl max-w-6xl mx-auto ">
+    <navigation>
+        <section class="items-center justify-center py-8 fade-up">
+            <div class="bg-white border border-white/20 rounded-2xl shadow-xl max-w-6xl mx-auto">
                 <!-- Header -->
                 <div class="px-6 py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                    <!-- TITLE + SUBTITLE -->
                     <div class="flex flex-col gap-1">
                         <h2 class="text-2xl font-bold text-gray-600">Purpose</h2>
                     </div>
 
-                    <!-- SEARCH + ADD -->
                     <div class="flex flex-col sm:flex-row sm:items-center gap-3 w-full sm:w-auto">
-                        
-                        <!-- Search -->
                         <div class="flex-1 sm:flex-none w-full sm:w-96">
                             <searchbox v-model="search" />
                         </div>
 
-                        <!-- Add Button -->
                         <button
-                        @click="openAddModal"
-                        class="w-full sm:w-auto inline-flex items-center justify-center gap-2
-                                px-4 py-2 bg-blue-600 text-white text-sm font-medium
-                                rounded-lg shadow hover:bg-blue-700 transition"
+                            @click="openAddModal"
+                            class="w-full sm:w-auto inline-flex items-center justify-center gap-2
+                                   px-4 py-2 bg-blue-600 text-white text-sm font-medium
+                                   rounded-lg shadow hover:bg-blue-700 transition"
                         >
-                        <PlusIcon class="w-4 h-4" />
-                        Add Purpose
+                            <PlusIcon class="w-4 h-4" />
+                            Add Purpose
                         </button>
-
                     </div>
                 </div>
 
@@ -189,23 +229,23 @@ onMounted(fetchData)
                     />
                 </div>
 
-				<!-- Table -->
-				<div class="overflow-x-auto">
+                <!-- Table -->
+                <div class="overflow-x-auto">
                     <table class="min-w-full text-sm text-left">
                         <thead class="bg-gray-100 sticky top-0 z-10">
                             <tr class="text-gray-600 uppercase text-xs tracking-wide">
                                 <th class="px-6 py-3">Purpose Name</th>
-                                <th class="px-6 py-3 w-1" >
+                                <th class="px-6 py-3 w-1">
                                     <div class="flex justify-center">
-                                        <Bars3Icon class="size-4"></Bars3Icon>
+                                        <Bars3Icon class="size-4" />
                                     </div>
                                 </th>
                             </tr>
                         </thead>
                         <tbody class="divide-y">
-                            <tr v-for="purpose in items" :key="purpose.id" class="transition" >
+                            <tr v-for="purpose in purposes" :key="purpose.id" class="transition">
                                 <td class="px-6 py-2 font-medium text-gray-800">
-                                {{ purpose.purpose_name }}
+                                    {{ purpose.purpose_name }}
                                 </td>
                                 <td class="px-6 py-2 text-right">
                                     <button
@@ -217,31 +257,32 @@ onMounted(fetchData)
                                     </button>
                                 </td>
                             </tr>
+
                             <!-- Empty state -->
-                            <tr v-if="!loading && items?.length === 0">
+                            <tr v-if="!loading && purposes?.length === 0">
                                 <td colspan="2" class="py-10 text-center text-gray-500">
-                                	No purpose found.
+                                    No purpose found.
                                 </td>
                             </tr>
                         </tbody>
                     </table>
                 </div>
 
-				<pagination
-					:page="page"
-					:per-page="perPage"
-					:last-page="lastPage"
-					:total="total"
-					@update:page="page = $event"
-					@update:perPage="perPage = $event"
-				/>
+                <div class="border-t">
+                    <pagination
+                        :page="page"
+                        :per-page="perPage"
+                        :last-page="lastPage"
+                        :total="total"
+                        @update:page="page = $event"
+                        @update:perPage="perPage = $event"
+                    />
+                </div>
+            </div>
+        </section>
 
-
-			</div>
-		</section>
-		
-		<!-- Add/Edit Modal -->
-		<modal v-model="showModal">
+        <!-- Add/Edit Modal -->
+        <modal v-model="showModal">
             <!-- Title -->
             <template #title>
                 {{ isEdit ? 'Edit Purpose' : 'Add Purpose' }}
@@ -257,8 +298,9 @@ onMounted(fetchData)
                 <div>
                     <label class="text-sm font-medium">Purpose Name</label>
                     <input
-                        v-model="modalItem.purpose_name"
+                        v-model="modalPurpose.purpose_name"
                         :class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', errors.purpose_name ? 'input-error' : '']"
+                        placeholder="Enter purpose name"
                     />
                     <span v-if="errors.purpose_name" class="text-red-500 text-xs">
                         {{ errors.purpose_name }}
@@ -272,31 +314,33 @@ onMounted(fetchData)
                     @click="showModal = false"
                     class="px-4 py-2 text-sm bg-gray-100 rounded-lg"
                     :disabled="isSaving"
-                    >
+                >
                     Cancel
                 </button>
 
                 <button
                     @click="savePurpose"
-                    class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg flex items-center gap-2"
-                    :disabled="isSaving"
-                    >
-                    <span>{{ isSaving ? 'Saving...' : 'Save' }}</span>
+                    class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+                    :disabled="isSaving || !canSave"
+                >
+                    {{ isSaving ? 'Saving...' : 'Save' }}
                 </button>
             </template>
         </modal>
 
-		<!-- Delete Modal -->
-		<div v-if="showDeleteModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-			<div class="bg-white rounded-2xl shadow-lg w-[600px] max-w-[90%] p-6 text-center absolute top-32">
-				<ExclamationTriangleIcon class="w-32 h-32 text-red-600 mx-auto mb-4" />
-				<h3 class="!text-2xl font-bold text-gray-800 mb-4">Confirm Deletion</h3>
-				<p class="text-gray-600 mb-6">Are you sure you want to delete <span class="font-semibold">{{ modalItem.purpose_name }}</span>?</p>
-				<div class="flex justify-center gap-3">
-					<button @click="closeDeleteModal" class="px-4 py-2 bg-gray-200 rounded hover:bg-gray-300">Cancel</button>
-					<button @click="deleteItem" class="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700">Delete</button>
-				</div>
-			</div>
-		</div>
-	</navigation>
+        <!-- Delete Modal -->
+        <div v-if="showDeleteModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+            <div class="bg-white rounded-2xl shadow-lg w-[600px] max-w-[90%] p-6 text-center absolute top-32">
+                <ExclamationTriangleIcon class="w-32 h-32 text-red-600 mx-auto mb-4" />
+                <h3 class="!text-2xl font-bold text-gray-800 mb-4">Confirm Deletion</h3>
+                <p class="text-gray-600 mb-6">
+                    Are you sure you want to delete <span class="font-semibold">{{ modalPurpose.purpose_name }}</span>?
+                </p>
+                <div class="flex justify-center gap-3">
+                    <button @click="closeDeleteModal" class="px-4 py-2 bg-gray-200 rounded hover:bg-gray-300">Cancel</button>
+                    <button @click="deletePurpose" class="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700">Delete</button>
+                </div>
+            </div>
+        </div>
+    </navigation>
 </template>
