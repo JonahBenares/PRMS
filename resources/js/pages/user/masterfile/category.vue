@@ -8,7 +8,7 @@ import pagination from "@/composables/pagination.vue"
 import navigation from "@/components/layouts/navigation.vue"
 import modal from "@/components/modal.vue"
 
-import { Bars3Icon, PencilSquareIcon, PlusIcon, XMarkIcon } from '@heroicons/vue/24/solid'
+import { Bars3Icon, PencilSquareIcon, PlusIcon, XMarkIcon, ChevronRightIcon } from '@heroicons/vue/24/solid'
 
 // -------------------
 // TABLE
@@ -75,7 +75,7 @@ const subCategoryExists = (name, categoryId, excludeId = null) => {
     const category = cat_list.value.find(cat => cat.id === categoryId)
     if (!category) return false
 
-    return category.subcategories.some(sub =>
+    return (category.subcategories || []).some(sub =>
         sub.id !== excludeId && normalize(sub.sub_cat_name) === normalize(name)
     )
 }
@@ -124,14 +124,14 @@ const validateSubCategoryRows = () => validateRows(
 // REAL-TIME VALIDATION (category / single subcategory)
 // -------------------
 watch(() => modalCategory.category_name, (val) => {
-    const name = val.trim()
+    const name = (val || '').trim()
     categoryError.value = !name
         ? ''
         : (categoryExists(name, modalCategory.id) ? 'This category name already exists.' : '')
 })
 
 watch(() => modalSubCategory.sub_cat_name, (val) => {
-    const name = val.trim()
+    const name = (val || '').trim()
     subCategoryError.value = !name
         ? ''
         : (subCategoryExists(name, parentCategory.value?.id, modalSubCategory.id)
@@ -348,6 +348,13 @@ const saveSubCategoryEdit = async () => {
     }
 }
 
+const filledCategorySubCount = computed(() =>
+    categorySubRows.value.filter(r => r.sub_cat_name.trim()).length
+)
+const filledSubCategoryCount = computed(() =>
+    subCategoryRows.value.filter(r => r.sub_cat_name.trim()).length
+)
+
 // -------------------
 // SAVE: SUBCATEGORY (ADD - multiple)
 // -------------------
@@ -411,7 +418,43 @@ const saveItem = async () => {
         await saveSubCategoriesBulk()
     }
 }
+
+// -------------------
+// COLLAPSIBLE SUBCATEGORIES
+// -------------------
+
+// Set of expanded category IDs
+const expanded = ref(new Set())
+
+const isExpanded = (id) => expanded.value.has(id)
+
+const toggle = (id) => {
+    const next = new Set(expanded.value)
+    next.has(id) ? next.delete(id) : next.add(id)
+    expanded.value = next // reassign so reactivity triggers
+}
+
+// Only categories that actually have subcategories can be expanded
+const expandableIds = computed(() =>
+    cat_list.value.filter(cat => cat.subcategories?.length).map(cat => cat.id)
+)
+
+const allExpanded = computed(() =>
+    expandableIds.value.length > 0 &&
+    expandableIds.value.every(id => expanded.value.has(id))
+)
+
+const expandAll = () => {
+    expanded.value = new Set(expandableIds.value)
+}
+
+const collapseAll = () => {
+    expanded.value = new Set()
+}
+
+const toggleAll = () => (allExpanded.value ? collapseAll() : expandAll())
 </script>
+
 <template>
 	<navigation>
 		<section class="items-center justify-center py-8 fade-up">
@@ -455,6 +498,17 @@ const saveItem = async () => {
 
 				<!-- Table -->
 				<div class="overflow-hidden">
+					<!-- Toolbar -->
+					<div class="flex justify-end px-6 py-2 text-xs">
+						<button
+							@click="toggleAll"
+							:disabled="!expandableIds.length"
+							class="text-blue-600 hover:underline disabled:opacity-40 disabled:no-underline disabled:cursor-default"
+						>
+							{{ allExpanded ? 'Collapse all' : 'Expand all' }}
+						</button>
+					</div>
+
 					<table class="min-w-full text-sm text-left">
 						<thead class="bg-gray-100 sticky top-0 z-10">
 							<tr class="text-gray-600 uppercase text-xs tracking-wide">
@@ -470,45 +524,81 @@ const saveItem = async () => {
 						<tbody class="divide-y">
 							<template v-for="category in cat_list" :key="category.id">
 								<!-- Category -->
-								<tr class="font-medium">
+								<tr
+									class="font-medium transition-colors"
+									:class="category.subcategories?.length ? 'cursor-pointer hover:bg-gray-50' : ''"
+									@click="category.subcategories?.length && toggle(category.id)"
+								>
 									<td class="px-6 py-2 text-gray-800">
-										{{ category.category_name }}
+										<div class="flex items-center gap-2">
+											<!-- Chevron is just an indicator; the row handles the click -->
+											<span
+												class="p-1 text-gray-500"
+												:class="{ 'opacity-30': !category.subcategories?.length }"
+											>
+												<ChevronRightIcon
+													class="w-4 h-4 transition-transform duration-200"
+													:class="{ 'rotate-90': isExpanded(category.id) }"
+												/>
+											</span>
+
+											<span>{{ category.category_name }}</span>
+
+											<span
+												v-if="category.subcategories?.length"
+												class="text-xs font-normal text-blue-600 bg-blue-50 rounded-full px-2 py-0.5"
+											>
+												{{ category.subcategories.length }}
+												{{ category.subcategories.length === 1 ? 'subcategory' : 'subcategories' }}
+											</span>
+										</div>
 									</td>
 
 									<td class="px-6 py-2 text-right">
 										<div class="flex justify-end gap-1">
 
 										<button
-										@click="openEditModal(category)"
-										class="p-2 rounded-md text-blue-600 hover:bg-blue-50">
+										@click.stop="openEditModal(category)"
+										class="p-2 rounded-md text-blue-600 hover:bg-blue-50"
+										title="Edit">
 										<PencilSquareIcon class="w-4 h-4"/>
 										</button>
 
 										<button
-										@click="openAddModal(category)"
-										class="p-2 rounded-md text-green-600 hover:bg-green-50">
+										@click.stop="openAddModal(category)"
+										class="p-2 rounded-md text-green-600 hover:bg-green-50"
+										title="Add subcategory">
 										<PlusIcon class="w-4 h-4"/>
 										</button>
 
 										</div>
 									</td>
 								</tr>
-								<!-- Subcategories -->
-								<tr v-for="sub in category.subcategories"
-								:key="sub.id"
-								class="text-gray-600">
-									<td class="px-6 py-2 pl-12">
-									↳ {{ sub.sub_cat_name }}
-									</td>
-									<td class="px-6 py-2 text-right">
-										<button
-										@click="openEditModal(sub, true, category)"
-										class="p-2 rounded-md text-blue-500 hover:bg-blue-50">
-										<PencilSquareIcon class="w-4 h-4"/>
-										</button>
-									</td>
-								</tr>
+
+								<!-- Subcategories (only when expanded) -->
+								<template v-if="isExpanded(category.id)">
+									<tr
+										v-for="sub in category.subcategories"
+										:key="sub.id"
+										class="bg-gray-50/50 hover:bg-gray-50 text-gray-600"
+									>
+										<td class="py-2 pl-14 pr-6">
+											<div class="border-l-2 border-blue-100 pl-4">
+												{{ sub.sub_cat_name }}
+											</div>
+										</td>
+										<td class="px-6 py-2 text-right align-middle">
+											<button
+											@click="openEditModal(sub, true, category)"
+											class="p-2 rounded-md text-blue-500 hover:bg-blue-50"
+											title="Edit subcategory">
+											<PencilSquareIcon class="w-4 h-4"/>
+											</button>
+										</td>
+									</tr>
+								</template>
 							</template>
+
 							<tr v-if="!loading && cat_list.length === 0">
 								<td colspan="2" class="py-10 text-center text-gray-500">
 									No categories found.
@@ -532,7 +622,8 @@ const saveItem = async () => {
 			</div>
 		</section>
 
-		<!-- MODAL -->
+		<!-- MODAL (teleported to <body> so the navigation can't overlap it) -->
+		<Teleport to="body">
 		<modal v-model="showModal">
 
 			<template #title>
@@ -559,7 +650,7 @@ const saveItem = async () => {
 
 			<!-- CATEGORY: add (name + optional subcategories created together) -->
 			<div v-if="!isSub && !isEdit">
-				<label class="text-sm font-medium">Category Name</label>
+				<label class="text-sm font-medium">Category Name <span class="text-red-500">*</span></label>
 				<input
 				v-model="modalCategory.category_name"
 				:class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', categoryError ? 'input-error' : '']"
@@ -570,7 +661,10 @@ const saveItem = async () => {
 				</span>
 
 				<div class="mt-4">
-					<label class="text-sm font-medium">Subcategories (optional)</label>
+					<label class="text-sm font-medium">
+						Subcategories (optional)
+						<span class="text-xs font-normal text-gray-500">({{ categorySubRows.length }})</span>
+					</label>
 
 					<div
 					v-for="(row, index) in categorySubRows"
@@ -608,7 +702,7 @@ const saveItem = async () => {
 
 			<!-- CATEGORY: edit (name only) -->
 			<div v-else-if="!isSub && isEdit">
-				<label class="text-sm font-medium">Category Name</label>
+				<label class="text-sm font-medium">Category Name <span class="text-red-500">*</span></label>
 				<input
 				v-model="modalCategory.category_name"
 				:class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', categoryError ? 'input-error' : '']"
@@ -634,7 +728,11 @@ const saveItem = async () => {
 
 			<!-- SUBCATEGORY: add (multiple) -->
 			<div v-else>
-				<label class="text-sm font-medium">Subcategory Name(s)</label>
+				<label class="text-sm font-medium">
+					Subcategory Name(s)
+					<span class="text-red-500">*</span>
+					<span class="text-xs font-normal text-gray-500">({{ subCategoryRows.length }})</span>
+				</label>
 
 				<div
 				v-for="(row, index) in subCategoryRows"
@@ -688,5 +786,6 @@ const saveItem = async () => {
 			</template>
 
 		</modal>
+		</Teleport>
 	</navigation>
 </template>
