@@ -1,3 +1,4 @@
+
 <script setup>
 import { reactive, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -10,7 +11,7 @@ import {
 const router = useRouter();
 
 const form = reactive({
-    email: '',
+    username: '',
     password: '',
 });
 
@@ -19,35 +20,65 @@ const loading = ref(false);
 const showPassword = ref(false);
 
 const login = async () => {
+
+    // Prevent duplicate requests
+    if (loading.value) return;
+
+    const username = form.username.trim();
+    const password = form.password;
+
+    if (!username || !password) {
+        error.value = 'Please enter your username and password.';
+        return;
+    }
+
     loading.value = true;
     error.value = '';
 
     try {
-        const response = await axios.post('/api/login_process', form, {
-            headers: {
-                'Accept': 'application/json'
+        const response = await axios.post(
+            '/api/login_process',
+            {
+                username,
+                password
+            },
+            {
+                headers: {
+                    Accept: 'application/json'
+                },
+                timeout: 15000
             }
-        });
+        );
 
-        if (response.data.success) {
-            localStorage.setItem('token', response.data.data.token);
-            localStorage.setItem('name', response.data.data.name);
+        const result = response.data;
 
-            router.push('/create_pr');
+        if (result.success && result.data?.token) {
+
+            // Save authentication data
+            localStorage.setItem('token', result.data.token);
+            localStorage.setItem('name', result.data.first_name || '');
+
+            // Navigate immediately
+            await router.replace('/create_pr');
+
         } else {
-            error.value = response.data.message;
+            error.value = result.message || 'Unable to login. Please try again.';
+            loading.value = false;
         }
 
     } catch (err) {
-        if (err.response?.status === 401) {
-            error.value = 'Invalid email or password.';
+
+        if (err.code === 'ECONNABORTED') {
+            error.value = 'Login request timed out. Please try again.';
+        } else if (err.response?.status === 401) {
+            error.value = 'Invalid username or password.';
         } else if (err.response?.status === 422) {
-            error.value = 'Please check your email and password.';
+            error.value = 'Please check your username and password.';
         } else {
-            error.value = 'An error occurred. Please try again.';
+            error.value = err.response?.data?.message ||
+                'An error occurred. Please try again.';
         }
 
-    } finally {
         loading.value = false;
     }
 };
@@ -55,11 +86,12 @@ const login = async () => {
 
 <template>
 <div class="min-h-screen flex bg-gradient-to-br from-blue-950 to-blue-900">
-	<div
-		class="absolute inset-0 pt-20 overflow-hidden animated-bg
-			bg-[radial-gradient(circle,rgba(255,255,255,0.15)_1px,transparent_1px)]
-			bg-[size:24px_24px]">
-	</div>
+
+    <div class="absolute inset-0 pt-20 overflow-hidden animated-bg
+        bg-[radial-gradient(circle,rgba(255,255,255,0.15)_1px,transparent_1px)]
+        bg-[size:24px_24px]">
+    </div>
+
     <!-- Left Branding Panel -->
     <div class="hidden lg:flex w-1/2 items-center justify-center text-white p-12">
         <div class="max-w-md text-center">
@@ -86,27 +118,28 @@ const login = async () => {
 
                 <!-- Error Alert -->
                 <div v-if="error"
-                     class="flex items-start gap-3 p-4 mb-6 text-sm text-red-800 bg-red-50 border border-red-200 rounded-xl">
-                    <ExclamationCircleIcon class="w-5 h-5 mt-0.5" />
+                    class="flex items-start gap-3 p-4 mb-6 text-sm text-red-800 bg-red-50 border border-red-200 rounded-xl">
+                    <ExclamationCircleIcon class="w-5 h-5 mt-0.5 shrink-0" />
                     <span>{{ error }}</span>
                 </div>
 
                 <!-- Form -->
                 <form @submit.prevent="login" class="space-y-5">
 
-                    <!-- Email -->
+                    <!-- Username -->
                     <div>
                         <label class="text-sm font-semibold text-gray-600">
-                            Email Address
+                            Username
                         </label>
                         <input
-                            v-model="form.email"
-                            type="email"
+                            v-model="form.username"
+                            type="text"
                             required
-                            placeholder="you@example.com"
+                            autocomplete="username"
+                            placeholder="Enter your username"
                             class="w-full mt-2 px-4 py-3 rounded-xl border border-gray-300
-                                   focus:ring-2 focus:ring-blue-500 focus:border-blue-500
-                                   outline-none transition"
+                                focus:ring-2 focus:ring-blue-500 focus:border-blue-500
+                                outline-none transition"
                         />
                     </div>
 
@@ -121,10 +154,11 @@ const login = async () => {
                                 v-model="form.password"
                                 :type="showPassword ? 'text' : 'password'"
                                 required
+                                autocomplete="current-password"
                                 placeholder="Enter your password"
                                 class="w-full px-4 py-3 rounded-xl border border-gray-300
-                                       focus:ring-2 focus:ring-blue-500 focus:border-blue-500
-                                       outline-none transition pr-12"
+                                    focus:ring-2 focus:ring-blue-500 focus:border-blue-500
+                                    outline-none transition pr-12"
                             />
 
                             <button
@@ -143,19 +177,19 @@ const login = async () => {
                         type="submit"
                         :disabled="loading"
                         class="w-full flex items-center justify-center gap-2
-                               bg-blue-600 hover:bg-blue-700
-                               disabled:bg-blue-400
-                               text-white font-semibold py-3 rounded-xl
-                               transition shadow-md"
+                            bg-blue-600 hover:bg-blue-700
+                            disabled:bg-blue-400 disabled:cursor-not-allowed
+                            text-white font-semibold py-3 rounded-xl
+                            transition shadow-md"
                     >
                         <svg v-if="loading"
-                             class="animate-spin h-5 w-5"
-                             viewBox="0 0 24 24">
+                            class="animate-spin h-5 w-5"
+                            viewBox="0 0 24 24">
                             <circle cx="12" cy="12" r="10"
-                                    stroke="currentColor"
-                                    stroke-width="4"
-                                    fill="none"
-                                    stroke-linecap="round"/>
+                                stroke="currentColor"
+                                stroke-width="4"
+                                fill="none"
+                                stroke-linecap="round"/>
                         </svg>
 
                         <span>{{ loading ? 'Signing in...' : 'Login' }}</span>

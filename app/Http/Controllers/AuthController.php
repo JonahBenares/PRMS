@@ -1,109 +1,104 @@
 <?php
 
 namespace App\Http\Controllers;
-use Illuminate\Support\Facades\Auth;
+
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Cache;
-use App\Models\User;
-
+use App\Models\Employees;
 use Illuminate\Http\Request;
 
 class AuthController extends Controller
 {
-    private const SESSION_TIMEOUT = 30;
+    /**
+     * First two words of the employee's name (e.g. "Juan Dela" from "Juan Dela Cruz").
+     */
+    private function firstName($employee): string
+    {
+        $parts = preg_split('/\s+/', trim((string) $employee->employee_name), -1, PREG_SPLIT_NO_EMPTY);
+
+        return implode(' ', array_slice($parts, 0, 2));
+    }
 
     public function login_form()
     {
         return response()->json([
-            'email' => null,
+            'username' => null,
             'password' => null,
         ]);
     }
 
     // LOGIN
-
     public function login_process(Request $request)
     {
         $request->validate([
-            'email' => 'required|email',
-            'password' => 'required',
+            'username' => 'required|string',
+            'password' => 'required|string',
         ]);
 
-        $credentials = $request->only('email', 'password');
+        // Token-only login against the employees table (no session, no CSRF)
+        $employee = Employees::where('username', $request->username)->first();
 
-        if (!Auth::attempt($credentials)) {
+        if (!$employee || !Hash::check($request->password, $employee->password)) {
             return response()->json([
                 'success' => false,
-                'message' => 'Unauthorized',
+                'message' => 'Invalid username or password.',
             ], 401);
         }
 
-        // Regenerate session ID after successful login
-        $request->session()->regenerate();
-
-        $user = Auth::user();
+        $token = $employee->createToken('MyApp')->plainTextToken;
 
         return response()->json([
             'success' => true,
             'data' => [
-                'name' => $user->name,
+                'token'      => $token,
+                'first_name' => $this->firstName($employee),
+                'username'   => $employee->username,
+                'role'       => $employee->role,
             ],
-            'message' => 'User login successfully',
+            'message' => 'Employee login successfully.',
         ], 200);
     }
 
-    // DASHBOARD
+    // DASHBOARD (session check used by the navigation layout)
     public function dashboard(Request $request)
     {
-        $user = $request->user();
+        $employee = $request->user();
 
         return response()->json([
-            'name' => $user->name,
-            'temp_password' => $user->temp_password,
+            'first_name' => $this->firstName($employee),
         ]);
     }
 
-    // CHANGE PASSWORD FORM
-    public function change_password(Request $request)
+    // REAL-TIME CHECK: is the typed current password correct? (no changes made)
+    public function check_current_password(Request $request)
     {
-        $user = $request->user();
-
         return response()->json([
-            'id' => $user->id,
-            'name' => $user->name,
+            'valid' => Hash::check((string) $request->current_password, $request->user()->password),
         ]);
     }
 
-    // CREATE CREDENTIAL FORM
-    public function create_credential(Request $request)
+    // CHANGE PASSWORD (modal). Form rules live in the Vue component.
+    // The current-password check stays here because it is authentication, not form validation.
+    public function update_password(Request $request)
     {
-        return response()->json([
-            'new_password' => '',
-            'confirm_password' => '',
-        ]);
-    }
+        $employee = $request->user();
 
-    // EDIT PASSWORD
-    public function edit_password(Request $request)
-    {
-        $user = $request->user();
-
-        if (!$user || $user->change_password != 0) {
+        if (!Hash::check((string) $request->current_password, $employee->password)) {
             return response()->json([
                 'success' => false,
-                'message' => 'Unauthorized password change.',
-            ], 403);
+                'message' => 'Current password is incorrect.',
+            ], 422);
         }
 
-        $request->validate([
-            'password' => 'required|string|min:8',
+        $employee->update([
+            'password' => Hash::make((string) $request->new_password),
         ]);
 
-        $user->update([
-            'password' => Hash::make($request->password),
-            'temp_password' => null,
-            'change_password' => 1,
-        ]);
+        // Sign out everywhere, including this session
+        foreach ($employee->tokens as $token) {
+            Cache::forget('token_activity_' . $token->getKey());
+        }
+        $employee->tokens()->delete();
 
         return response()->json([
             'success' => true,
@@ -114,10 +109,10 @@ class AuthController extends Controller
     // LOGOUT
     public function logout(Request $request)
     {
-        $user = $request->user();
+        $employee = $request->user();
 
-        if ($user && $user->currentAccessToken()) {
-            $token = $user->currentAccessToken();
+        if ($employee && $employee->currentAccessToken()) {
+            $token = $employee->currentAccessToken();
 
             Cache::forget('token_activity_' . $token->getKey());
 

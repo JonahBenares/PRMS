@@ -122,6 +122,10 @@ const routes = [
         component: signatories,
     },
     {
+        path: '/login',
+        redirect: { name: 'login' }
+    },
+    {
         path:'/:pathMatch(.*)*',
         name:'notFound',
         component: notFound,

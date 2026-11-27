@@ -9,35 +9,34 @@ use Symfony\Component\HttpFoundation\Response;
 
 class CheckTokenInactivity
 {
-    private const SESSION_TIMEOUT = 120;
+    // Inactivity timeout in minutes
+    private const TIMEOUT_MINUTES = 120;
 
     public function handle(Request $request, Closure $next): Response
     {
-        $user = $request->user();
+        $user  = $request->user();
+        $token = $user?->currentAccessToken();
 
-        if (!$user) {
+        if (!$user || !$token) {
             return response()->json([
                 'message' => 'Unauthenticated.',
             ], 401);
         }
 
-        $lastActivity = $request->session()->get('last_activity');
+        $key = 'token_activity_' . $token->getKey();
+        $lastActivity = Cache::get($key);
 
-        // Check 30-minute inactivity
-        if ($lastActivity && (time() - $lastActivity) > (self::SESSION_TIMEOUT * 60)) {
-
-            auth()->logout();
-
-            $request->session()->invalidate();
-            $request->session()->regenerateToken();
+        if ($lastActivity && (time() - $lastActivity) > (self::TIMEOUT_MINUTES * 60)) {
+            Cache::forget($key);
+            $token->delete();
 
             return response()->json([
                 'message' => 'Session expired due to inactivity.',
             ], 401);
         }
 
-        // Update last activity
-        $request->session()->put('last_activity', time());
+        // Refresh last activity; the TTL cleans up abandoned tokens' entries
+        Cache::put($key, time(), now()->addMinutes(self::TIMEOUT_MINUTES));
 
         return $next($request);
     }

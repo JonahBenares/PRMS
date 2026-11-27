@@ -1,4 +1,3 @@
-
 <?php
 
 use Illuminate\Http\Request;
@@ -37,21 +36,22 @@ Route::post('/login_process', [AuthController::class, 'login_process']);
 | 2. No more than 30 minutes of inactivity
 */
 
-Route::middleware(['auth:sanctum', 'check.token.inactivity'])->group(function () {
+Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::class])->group(function () {
 
     // AUTHENTICATION
     Route::get('/user', function (Request $request) {
         return $request->user();
     });
 
+    Route::post('/check_current_password', [AuthController::class, 'check_current_password'])
+        ->middleware('throttle:20,1'); // real-time check, rate limited
+    Route::post('/update_password', [AuthController::class, 'update_password']);
+    Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/dashboard', [AuthController::class, 'dashboard']);
 
-    Route::get('/change_password', [AuthController::class, 'change_password']);
-    Route::get('/create_credential', [AuthController::class, 'create_credential']);
-    Route::post('/edit_password', [AuthController::class, 'edit_password']);
-
-    Route::post('/logout', [AuthController::class, 'logout']);
-
+    // Route::get('/change_password', [AuthController::class, 'change_password']);
+    // Route::get('/create_credential', [AuthController::class, 'create_credential']);
+    // Route::post('/edit_password', [AuthController::class, 'edit_password']);
 
     // CATEGORIES
     Route::get('/categories', [CategoryController::class, 'index']);
@@ -94,6 +94,7 @@ Route::middleware(['auth:sanctum', 'check.token.inactivity'])->group(function ()
     Route::post('/employees', [EmployeeController::class, 'store']);
     Route::put('/employees/{id}', [EmployeeController::class, 'update']);
     Route::get('/department_list', [EmployeeController::class, 'all_department']);
+    Route::patch('/employees/{employee}/reset-password', [EmployeeController::class, 'resetPassword']);
 
 
     // ITEMS

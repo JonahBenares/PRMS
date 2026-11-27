@@ -1,18 +1,26 @@
 <?php
 
 namespace App\Http\Controllers;
-use App\Models\Department;
-use App\Models\Employee;
 
+use App\Models\Department;
+use App\Models\Employees;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
 
 class EmployeeController extends Controller
 {
-    public function all_department(){
-        $department=Department::orderBy('department_name','ASC')->get()->unique('department_name');
+    // True when the request carries credential fields
+    private function hasCredentials(Request $request): bool
+    {
+        return $request->hasAny(['username', 'email', 'password', 'role']);
+    }
+
+    public function all_department()
+    {
+        $department = Department::orderBy('department_name', 'ASC')->get()->unique('department_name');
         return response()->json([
-            'department'=>$department
-        ],200);
+            'department' => $department
+        ], 200);
     }
 
     // Get all employees
@@ -21,49 +29,70 @@ class EmployeeController extends Controller
         $search  = $request->query('search');
         $perPage = (int) $request->query('per_page', 10);
 
-        $query = Employee::query();
+        $query = Employees::query();
 
         if ($search) {
-            $query->where('employee_name', 'like', "%{$search}%")
-                ->orWhere('position', 'like', "%{$search}%")
-                ->orWhere('department_name', 'like', "%{$search}%");
+            $query->where(function ($q) use ($search) {
+                $q->where('employee_name', 'like', "%{$search}%")
+                  ->orWhere('position', 'like', "%{$search}%")
+                  ->orWhere('department_name', 'like', "%{$search}%");
+            });
         }
 
         return $query->paginate($perPage);
     }
 
-    public function store(Request $request){
-        $request->validate([
-            'employee_name' => 'required|string|max:255|unique:employee,employee_name',
-            'position' => 'required|string|max:255',
-            'department_id' => 'required|exists:departments,id',
-            'department_name' => 'required|string|max:255',
-        ], [
-            'employee_name.unique' => 'This employee name already exists. Please enter a unique name.',
-        ]);
+    public function store(Request $request)
+    {
+        $data = $request->only('employee_name', 'position', 'department_id', 'department_name', 'department_code');
 
-        $employee = Employee::create(
-            $request->only('employee_name', 'position', 'department_id', 'department_name')
-        );
+        if ($this->hasCredentials($request)) {
+            $data['username'] = trim($request->username);
+            $data['email']    = trim($request->email);
+            $data['role']     = $request->role;
 
-        return response()->json($employee);
-    }
+            if ($request->filled('password')) {
+                $data['password'] = Hash::make($request->password);
+            }
+        }
 
-    public function update(Request $request, $id) {
-        $employee = Employee::findOrFail($id);
-
-        $request->validate([
-            'employee_name' => 'required|string|max:255|unique:employee,employee_name,' . $id,
-            'position' => 'required|string|max:255',
-            'department_id' => 'required|exists:departments,id',
-            'department_name' => 'required|string|max:255',
-        ],[
-           'employee_name.unique' => 'This employee name already exists. Please enter a unique name.',
-        ]);
-
-        $employee->update($request->only('employee_name', 'position', 'department_id', 'department_name'));
+        $employee = Employees::create($data);
 
         return response()->json($employee);
     }
 
+    public function update(Request $request, $id)
+    {
+        $employee = Employees::findOrFail($id);
+
+        $data = $request->only('employee_name', 'position', 'department_id', 'department_name', 'department_code');
+
+        if ($this->hasCredentials($request)) {
+            $data['username'] = trim($request->username);
+            $data['email']    = trim($request->email);
+            $data['role']     = $request->role;
+
+            // blank password = keep the current one
+            if ($request->filled('password')) {
+                $data['password'] = Hash::make($request->password);
+            }
+        }
+
+        $employee->update($data);
+
+        return response()->json($employee);
+    }
+
+    public function resetPassword(Request $request, Employees $employee)
+    {
+        $request->validate([
+            'password' => 'required|string|min:8',
+        ]);
+
+        $employee->update([
+            'password' => Hash::make($request->password),
+        ]);
+
+        return response()->json(['message' => 'Password reset successfully.']);
+    }
 }

@@ -8,6 +8,32 @@ import axios from 'axios';
 window.axios = axios;
 
 window.axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
+window.axios.defaults.headers.common['Accept'] = 'application/json';
+
+// Attach the bearer token to every request
+window.axios.interceptors.request.use((config) => {
+    const token = localStorage.getItem('token');
+    if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+});
+
+// If the token is rejected or expired, clear it and go back to login
+window.axios.interceptors.response.use(
+    (response) => response,
+    (error) => {
+        const isLoginCall = error.config?.url?.includes('login_process');
+
+        if (error.response?.status === 401 && !isLoginCall) {
+            localStorage.removeItem('token');
+            localStorage.removeItem('name');
+            window.location.href = '/login';
+        }
+
+        return Promise.reject(error);
+    }
+);
 
 /**
  * Echo exposes an expressive API for subscribing to channels and listening
