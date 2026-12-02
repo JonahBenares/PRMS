@@ -257,7 +257,7 @@ const saveDepartment = async () => {
 
             <div class="flex flex-col gap-4">
                 <div>
-                    <label class="text-sm font-medium">Department Name</label>
+                    <label class="text-sm font-medium">Department Name <span class="text-red-500">*</span></label>
                     <input
                         v-model="modalDepartment.department_name"
                         :class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', errors.department_name ? 'input-error' : '']"
@@ -269,7 +269,7 @@ const saveDepartment = async () => {
                 </div>
 
                 <div>
-                    <label class="text-sm font-medium">Department Code</label>
+                    <label class="text-sm font-medium">Department Code <span class="text-red-500">*</span></label>
                     <input
                         v-model="modalDepartment.department_code"
                         :class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', errors.department_code ? 'input-error' : '']"

@@ -1,4 +1,3 @@
-
 <script setup>
 import { reactive, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -38,15 +37,10 @@ const login = async () => {
     try {
         const response = await axios.post(
             '/api/login_process',
+            { username, password },
             {
-                username,
-                password
-            },
-            {
-                headers: {
-                    Accept: 'application/json'
-                },
-                timeout: 15000
+                headers: { Accept: 'application/json' },
+                timeout: 8000
             }
         );
 
@@ -58,8 +52,10 @@ const login = async () => {
             localStorage.setItem('token', result.data.token);
             localStorage.setItem('name', result.data.first_name || '');
 
-            // Navigate immediately
-            await router.replace('/create_pr');
+            // Navigate immediately (no await, keeps the UI from hanging
+            // while the next page loads). loading stays true on purpose
+            // so the button can't be clicked twice.
+            router.replace('/create_pr');
 
         } else {
             error.value = result.message || 'Unable to login. Please try again.';
@@ -70,13 +66,16 @@ const login = async () => {
 
         if (err.code === 'ECONNABORTED') {
             error.value = 'Login request timed out. Please try again.';
-        } else if (err.response?.status === 401) {
+        } else if (!err.response) {
+            error.value = 'Cannot reach the server. Please check your connection.';
+        } else if (err.response.status === 401) {
             error.value = 'Invalid username or password.';
-        } else if (err.response?.status === 422) {
+        } else if (err.response.status === 422) {
             error.value = 'Please check your username and password.';
+        } else if (err.response.status >= 500) {
+            error.value = 'Server error. Please contact IT for assistance.';
         } else {
-            error.value = err.response?.data?.message ||
-                'An error occurred. Please try again.';
+            error.value = err.response.data?.message || 'An error occurred. Please try again.';
         }
 
         loading.value = false;
@@ -85,12 +84,7 @@ const login = async () => {
 </script>
 
 <template>
-<div class="min-h-screen flex bg-gradient-to-br from-blue-950 to-blue-900">
-
-    <div class="absolute inset-0 pt-20 overflow-hidden animated-bg
-        bg-[radial-gradient(circle,rgba(255,255,255,0.15)_1px,transparent_1px)]
-        bg-[size:24px_24px]">
-    </div>
+<div class="min-h-screen flex bg-blue-950">
 
     <!-- Left Branding Panel -->
     <div class="hidden lg:flex w-1/2 items-center justify-center text-white p-12">
@@ -106,7 +100,7 @@ const login = async () => {
     <div class="flex w-full lg:w-1/2 items-center justify-center p-6">
         <div class="w-full max-w-md">
 
-            <div class="bg-white backdrop-blur rounded-2xl shadow-2xl p-8">
+            <div class="bg-white rounded-2xl shadow-lg p-8">
 
                 <!-- Header -->
                 <div class="text-center mb-8">
@@ -139,7 +133,7 @@ const login = async () => {
                             placeholder="Enter your username"
                             class="w-full mt-2 px-4 py-3 rounded-xl border border-gray-300
                                 focus:ring-2 focus:ring-blue-500 focus:border-blue-500
-                                outline-none transition"
+                                outline-none"
                         />
                     </div>
 
@@ -158,7 +152,7 @@ const login = async () => {
                                 placeholder="Enter your password"
                                 class="w-full px-4 py-3 rounded-xl border border-gray-300
                                     focus:ring-2 focus:ring-blue-500 focus:border-blue-500
-                                    outline-none transition pr-12"
+                                    outline-none pr-12"
                             />
 
                             <button
@@ -179,8 +173,7 @@ const login = async () => {
                         class="w-full flex items-center justify-center gap-2
                             bg-blue-600 hover:bg-blue-700
                             disabled:bg-blue-400 disabled:cursor-not-allowed
-                            text-white font-semibold py-3 rounded-xl
-                            transition shadow-md"
+                            text-white font-semibold py-3 rounded-xl"
                     >
                         <svg v-if="loading"
                             class="animate-spin h-5 w-5"

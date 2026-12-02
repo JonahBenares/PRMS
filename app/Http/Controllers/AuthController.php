@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Log;
 use App\Models\Employees;
 use Illuminate\Http\Request;
 
@@ -35,8 +37,19 @@ class AuthController extends Controller
             'password' => 'required|string',
         ]);
 
-        // Token-only login against the employees table (no session, no CSRF)
-        $employee = Employees::where('username', $request->username)->first();
+        try {
+            // Select only what login needs (make sure `username` is indexed)
+            $employee = Employees::select('id', 'employee_name', 'username', 'password', 'role')
+                ->where('username', $request->username)
+                ->first();
+        } catch (QueryException $e) {
+            Log::error('Login DB error: ' . $e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Unable to connect to the server. Please contact IT for assistance.',
+            ], 503);
+        }
 
         if (!$employee || !Hash::check($request->password, $employee->password)) {
             return response()->json([
@@ -44,6 +57,20 @@ class AuthController extends Controller
                 'message' => 'Invalid username or password.',
             ], 401);
         }
+
+        // Upgrade old hashes to the current (faster) bcrypt cost on login
+        if (Hash::needsRehash($employee->password)) {
+            $employee->forceFill([
+                'password' => Hash::make($request->password),
+            ])->saveQuietly();
+        }
+
+        // Remove old tokens so personal_access_tokens doesn't keep growing
+        // (this keeps one active session per employee)
+        foreach ($employee->tokens as $oldToken) {
+            Cache::forget('token_activity_' . $oldToken->getKey());
+        }
+        $employee->tokens()->delete();
 
         $token = $employee->createToken('MyApp')->plainTextToken;
 

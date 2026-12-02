@@ -288,7 +288,7 @@ onMounted(fetchData)
             <!-- Body -->
             <div class="flex flex-col gap-4">
                 <div>
-                    <label class="text-sm font-medium">Enduse Name</label>
+                    <label class="text-sm font-medium">Enduse Name <span class="text-red-500">*</span></label>
                     <input
                         v-model="modalEnduse.enduse_name"
                         :class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', errors.enduse_name ? 'input-error' : '']"

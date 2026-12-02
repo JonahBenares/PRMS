@@ -231,7 +231,7 @@ const saveQualifier = async () => {
 
             <div class="flex flex-col gap-4">
                 <div>
-                    <label class="text-sm font-medium">Qualifier Name</label>
+                    <label class="text-sm font-medium">Qualifier Name <span class="text-red-500">*</span></label>
                     <input
                         v-model="modalQualifier.qualifier_name"
                         :class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', errors.qualifier_name ? 'input-error' : '']"
