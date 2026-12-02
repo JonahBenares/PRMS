@@ -13,8 +13,8 @@ return new class extends Migration
     {
         Schema::create('item_variants', function (Blueprint $table) {
             $table->id();
-            $table->integer('item_id')->default(0);
-            $table->string('variant_item_code')->nullable();
+            $table->foreignId('item_id')->default(0)->index();
+            $table->string('variant_item_code')->nullable()->unique();
             $table->string('uom')->nullable();
             $table->string('type')->nullable();
             $table->string('model')->nullable();

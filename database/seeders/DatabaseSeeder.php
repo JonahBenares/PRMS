@@ -24,6 +24,7 @@ class DatabaseSeeder extends Seeder
             EmployeeSeeder::class,
             CategorySeeder::class,
             SubCategorySeeder::class,
+            ItemSeeder::class,
         ]);
     }
 }

@@ -13,12 +13,12 @@ return new class extends Migration
     {
         Schema::create('items', function (Blueprint $table) {
             $table->id();
-            $table->string('item_code')->nullable();
+            $table->string('item_code')->nullable()->unique();
             $table->integer('category_id')->default(0);
             $table->string('category_name')->nullable();
-            $table->integer('sub_cat_id')->default(0);
+            $table->integer('sub_cat_id')->default(0)->index();
             $table->string('sub_cat_name')->nullable();
-            $table->string('item_description')->nullable();
+            $table->string('item_description')->nullable()->unique();
             $table->timestamps();
         });
     }

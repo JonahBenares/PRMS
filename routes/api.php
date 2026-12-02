@@ -100,6 +100,8 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
     // ITEMS
     Route::get('/subcategories', [ItemController::class, 'subcategories']);
     Route::get('/items/last_series', [ItemController::class, 'getNextItemAndVariantCodes']);
+    Route::get('/items/check_description', [ItemController::class, 'checkDescription']);
+    Route::post('/items/{id}/update-variants', [ItemController::class, 'updateVariants']);
     Route::get('/items', [ItemController::class, 'index']);
     Route::post('/items', [ItemController::class, 'store']);
 
