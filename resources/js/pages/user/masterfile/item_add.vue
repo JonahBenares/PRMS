@@ -9,6 +9,46 @@ import { useRouter } from "vue-router";
 const router = useRouter();
 const goBack = () => router.push("/masterfile/items");
 
+/* ------------------- ACCESS CHECK (any logged-in user) ------------------- */
+const isAuthorized = ref(false);
+const isAdmin = ref(false);
+
+const verifyAccess = async () => {
+	const token = localStorage.getItem('token');
+
+	// no session: go to login
+	if (!token) {
+		router.replace('/');
+		return false;
+	}
+
+	try {
+		// always ask the server, so the role can't be faked from localStorage
+		const res = await axios.get('/api/dashboard', {
+			headers: {
+				Authorization: `Bearer ${token}`,
+				Accept: 'application/json'
+			}
+		});
+
+		const role = String(res.data.role || '').toLowerCase();
+		localStorage.setItem('role', res.data.role || '');
+
+		// admin: saved as approved. everyone else: saved as pending approval
+		isAdmin.value = role === 'admin';
+		isAuthorized.value = true;
+		return true;
+
+	} catch (error) {
+		// 401 / 403 / anything else: treat as no valid session
+		localStorage.removeItem('token');
+		localStorage.removeItem('first_name');
+		localStorage.removeItem('role');
+		router.replace('/');
+		return false;
+	}
+};
+
 /* ------------------- STATE ------------------- */
 const subCategories = ref([]);
 const selectedSubCategory = ref(null);
@@ -69,6 +109,9 @@ const fetchNextCodes = async () => {
 };
 
 onMounted(async () => {
+	// any logged-in user can add; no session -> login
+	if (!(await verifyAccess())) return;
+
 	try {
 		const res = await axios.get("/api/subcategories");
 		subCategories.value = res.data;
@@ -294,6 +337,8 @@ const saveItem = async () => {
 		});
 
 		if (res.data.status === "success") {
+			// non-admin: tell them it is waiting for approval
+			if (!isAdmin.value) alert(res.data.message);
 			window.location.href = `/masterfile/items/edit/${res.data.item_id}`;
 		}
 	} catch (error) {
@@ -307,7 +352,7 @@ const saveItem = async () => {
 
 <template>
 	<navigation>
-		<pageCard>
+		<pageCard v-if="isAuthorized">
 			<!-- HEADER -->
 			<div class="flex items-center justify-between mb-6">
 				<div>
@@ -319,6 +364,12 @@ const saveItem = async () => {
 					class="flex items-center px-4 py-2 text-sm border rounded-lg hover:bg-gray-100 transition">
 					← Back to List
 				</button>
+			</div>
+
+			<!-- approval notice (non-admin only) -->
+			<div v-if="!isAdmin"
+				class="mb-6 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
+				This item will be saved as <strong>pending</strong> and needs an admin's approval before it is final.
 			</div>
 
 			<!-- ================= ITEM INFO ================= -->
@@ -509,9 +560,14 @@ const saveItem = async () => {
 			<div class="sticky bottom-0 bg-white border-t mt-8 pt-4 flex justify-end">
 				<button @click="saveItem" :disabled="!canSave"
 					class="btn-success disabled:opacity-50 disabled:cursor-not-allowed">
-					{{ isSaving ? 'Saving...' : 'Save Item' }}
+					{{ isSaving ? 'Saving...' : (isAdmin ? 'Save Item' : 'Submit for Approval') }}
 				</button>
 			</div>
 		</pageCard>
+
+		<!-- shown while the access check runs -->
+		<div v-else class="py-20 text-center text-gray-400">
+			Checking access...
+		</div>
 	</navigation>
 </template>

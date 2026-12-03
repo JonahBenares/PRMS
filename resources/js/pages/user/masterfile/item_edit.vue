@@ -15,13 +15,55 @@ const goBack = () => {
 	router.push("/masterfile/items");
 };
 
+/* ------------------- ACCESS CHECK (any logged-in user) ------------------- */
+const isAuthorized = ref(false);
+const isAdmin = ref(false);
+
+const verifyAccess = async () => {
+	const token = localStorage.getItem('token');
+
+	// no session: go to login
+	if (!token) {
+		router.replace('/');
+		return false;
+	}
+
+	try {
+		// always ask the server, so the role can't be faked from localStorage
+		const res = await axios.get('/api/dashboard', {
+			headers: {
+				Authorization: `Bearer ${token}`,
+				Accept: 'application/json'
+			}
+		});
+
+		const role = String(res.data.role || '').toLowerCase();
+		localStorage.setItem('role', res.data.role || '');
+
+		// admin: full edit + approve. everyone else: can only add new variants (pending approval)
+		isAdmin.value = role === 'admin';
+		isAuthorized.value = true;
+		return true;
+
+	} catch (error) {
+		// 401 / 403 / anything else: treat as no valid session
+		localStorage.removeItem('token');
+		localStorage.removeItem('first_name');
+		localStorage.removeItem('role');
+		router.replace('/');
+		return false;
+	}
+};
+
 const itemCode = ref("");
 const itemDescription = ref("");
 const sub_cat_name = ref("");
 const categoryName = ref("");
+const itemApproved = ref(1);
 
 const variants = ref([]);
 const isSaving = ref(false);
+const isApproving = ref(false);
 let variantUid = 0;
 
 /* ------------------- VARIANT FIELD DEFINITIONS ------------------- */
@@ -49,6 +91,9 @@ const clean = (val) => (val || "").toString().trim();
 
 /* ------------------- LOAD ITEM ------------------- */
 onMounted(async () => {
+	// any logged-in user can open this page; no session -> login
+	if (!(await verifyAccess())) return;
+
 	if (itemId.value) await loadItem(itemId.value);
 });
 
@@ -60,6 +105,7 @@ const loadItem = async (id) => {
 	itemDescription.value = item.item_description;
 	sub_cat_name.value = item.sub_cat_name;
 	categoryName.value = item.category_name;
+	itemApproved.value = Number(item.is_approved) || 0;
 
 	variants.value = item.item_variants.map(v => {
 		const row = {
@@ -81,6 +127,7 @@ const loadItem = async (id) => {
 				hadImage: !!name,   // is there a stored file on the server?
 				removed: false      // user cleared a stored file
 			})),
+			isApproved: Number(v.is_approved) === 1,
 			isNew: false
 		};
 
@@ -88,6 +135,60 @@ const loadItem = async (id) => {
 		row.original = Object.fromEntries(textKeys.map(k => [k, row[k]]));
 		return row;
 	});
+};
+
+/* ------------------- APPROVAL ------------------- */
+const pendingVariantCount = computed(() =>
+	variants.value.filter(v => !v.isNew && !v.isApproved).length
+);
+
+// something in the saved data is still waiting for an admin
+const needsApproval = computed(() =>
+	!itemApproved.value || pendingVariantCount.value > 0
+);
+
+// non-admins can add variants only after the item itself is approved
+const canAddVariant = computed(() => isAdmin.value || !!itemApproved.value);
+
+// Existing variants are read-only for non-admins (they can only add new ones)
+const isLocked = (variant) => !variant.isNew && !isAdmin.value;
+
+// approve the item (if pending) + every pending variant of it
+const approveItem = async () => {
+	if (!isAdmin.value || hasChanges.value || isApproving.value) return;
+
+	const what = !itemApproved.value
+		? "this item and all its variants"
+		: `${pendingVariantCount.value} pending variant(s)`;
+	if (!confirm(`Approve ${what}?`)) return;
+
+	try {
+		isApproving.value = true;
+		await axios.post(`/api/items/${itemId.value}/approve`);
+		await loadItem(itemId.value);
+	} catch (error) {
+		console.error(error);
+		alert(error.response?.data?.message || "Failed to approve");
+	} finally {
+		isApproving.value = false;
+	}
+};
+
+// approve ONE saved variant (admin only, item must already be approved)
+const approveVariant = async (variant) => {
+	if (!isAdmin.value || hasChanges.value || isApproving.value) return;
+	if (!confirm(`Approve variant ${variant.variant_item_code}?`)) return;
+
+	try {
+		isApproving.value = true;
+		await axios.post(`/api/items/${itemId.value}/variants/${variant.id}/approve`);
+		await loadItem(itemId.value);
+	} catch (error) {
+		console.error(error);
+		alert(error.response?.data?.message || "Failed to approve variant");
+	} finally {
+		isApproving.value = false;
+	}
 };
 
 /* ------------------- VARIANT FUNCTIONS ------------------- */
@@ -113,6 +214,8 @@ const resequenceNew = () => {
 };
 
 const addVariant = () => {
+	if (!canAddVariant.value) return;
+
 	// accordion style: collapse the others, open the new one
 	variants.value.forEach(v => (v.expanded = false));
 
@@ -136,6 +239,7 @@ const addVariant = () => {
 			{ url: "", hadImage: false, removed: false },
 			{ url: "", hadImage: false, removed: false }
 		],
+		isApproved: false,
 		isNew: true
 	});
 
@@ -181,7 +285,10 @@ const isImagesChanged = (v) =>
 const isEdited = (v) => isTextChanged(v) || isImagesChanged(v);
 
 const hasNewVariants = computed(() => variants.value.some(v => v.isNew));
-const editedVariants = computed(() => variants.value.filter(isEdited));
+// non-admins can't edit saved variants, so they never count as edited
+const editedVariants = computed(() =>
+	isAdmin.value ? variants.value.filter(isEdited) : []
+);
 const hasChanges = computed(() => hasNewVariants.value || editedVariants.value.length > 0);
 
 // Empty = no text value in any field (images don't count as a description)
@@ -239,6 +346,8 @@ const canSave = computed(() =>
 
 /* ------------------- IMAGE FUNCTIONS ------------------- */
 const handleFileUpload = (e, variant, imgIndex) => {
+	if (isLocked(variant)) return;
+
 	const file = e.target.files[0];
 	if (!file) return;
 
@@ -252,6 +361,8 @@ const handleFileUpload = (e, variant, imgIndex) => {
 };
 
 const removeImage = (variant, imgIndex) => {
+	if (isLocked(variant)) return;
+
 	const img = variant.images[imgIndex];
 
 	img.url = "";
@@ -309,11 +420,13 @@ const saveNewVariants = async () => {
 		});
 	});
 
-	await axios.post(
+	const res = await axios.post(
 		`/api/items/${itemId.value}/variants`,
 		formData,
 		{ headers: { "Content-Type": "multipart/form-data" } }
 	);
+
+	return res.data;
 };
 
 const saveChanges = async () => {
@@ -322,9 +435,12 @@ const saveChanges = async () => {
 	try {
 		isSaving.value = true;
 
-		// 1) existing variants first, 2) then the new ones
+		// 1) existing variants first (admin only), 2) then the new ones
 		await saveEditedVariants();
-		await saveNewVariants();
+		const result = await saveNewVariants();
+
+		// non-admin: let them know the new variants are waiting for approval
+		if (!isAdmin.value && result?.message) alert(result.message);
 
 		// Refresh so new variants get their real ids and stored image paths
 		await loadItem(itemId.value);
@@ -341,23 +457,48 @@ const saveChanges = async () => {
 
 <template>
 	<navigation>
-		<pageCard>
+		<pageCard v-if="isAuthorized">
 
 			<!-- HEADER -->
 			<div class="flex items-center justify-between mb-6">
 				<div>
 					<h2 class="text-2xl font-bold text-gray-800">
-						View Item / Edit Variants
+						{{ isAdmin ? 'View Item / Edit Variants' : 'View Item / Add Variants' }}
 					</h2>
 					<p class="text-sm text-gray-500">
-						Edit variants, update photos and add new variants
+						{{ isAdmin
+							? 'Edit variants, update photos and add new variants'
+							: 'You can add new variants. They will be reviewed by an admin.' }}
 					</p>
 				</div>
 
-				<button @click="goBack"
-					class="flex items-center px-4 py-2 text-sm border rounded-lg hover:bg-gray-100 transition">
-					← Back to List
-				</button>
+				<div class="flex items-center gap-2">
+					<!-- approve all pending: admin only, and only when something is pending -->
+					<button v-if="isAdmin && needsApproval" @click="approveItem"
+						:disabled="hasChanges || isApproving"
+						:title="hasChanges ? 'Save your changes first' : ''"
+						class="px-4 py-2 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700 transition disabled:opacity-50 disabled:cursor-not-allowed">
+						{{ isApproving ? 'Approving...' : 'Approve' }}
+					</button>
+
+					<button @click="goBack"
+						class="flex items-center px-4 py-2 text-sm border rounded-lg hover:bg-gray-100 transition">
+						← Back to List
+					</button>
+				</div>
+			</div>
+
+			<!-- approval status banner -->
+			<div v-if="needsApproval"
+				class="mb-6 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
+				<template v-if="!itemApproved">
+					This item is <strong>pending approval</strong>.
+				</template>
+				<template v-else>
+					<strong>{{ pendingVariantCount }}</strong>
+					variant{{ pendingVariantCount === 1 ? '' : 's' }} pending approval.
+				</template>
+				<template v-if="isAdmin"> Review or edit below, then click <strong>Approve</strong>.</template>
 			</div>
 
 			<!-- ================= ITEM INFO ================= -->
@@ -402,14 +543,19 @@ const saveChanges = async () => {
 						{{ allExpanded ? 'Collapse all' : 'Expand all' }}
 					</button>
 
-					<button @click="addVariant" class="btn-primary">
+					<button @click="addVariant" :disabled="!canAddVariant"
+						class="btn-primary disabled:opacity-50 disabled:cursor-not-allowed">
 						<PlusIcon class="w-4 h-4 mr-1" />
 						Add Variant
 					</button>
 				</div>
 			</div>
 
-			<div v-if="variants.length === 0"
+			<p v-if="!canAddVariant" class="text-xs text-gray-400 mb-3">
+				You can add variants once an admin approves this item.
+			</p>
+
+			<div v-if="variants.length === 0 && canAddVariant"
 				class="text-sm text-gray-500 border border-dashed rounded-xl p-6 text-center">
 				No variants yet. Click <strong>Add Variant</strong> to add one.
 			</div>
@@ -438,7 +584,22 @@ const saveChanges = async () => {
 						</span>
 
 						<div class="ml-auto flex items-center gap-2 shrink-0">
-							<span v-if="isEdited(variant)"
+							<!-- saved variant waiting for approval -->
+							<span v-if="!variant.isNew && !variant.isApproved"
+								class="text-xs bg-amber-100 text-amber-700 rounded px-2 py-0.5">Pending</span>
+
+							<!-- approve this variant alone (admin only, item must already be approved) -->
+							<button v-if="isAdmin && !variant.isNew && !variant.isApproved && itemApproved"
+								@click.stop="approveVariant(variant)"
+								:disabled="hasChanges || isApproving"
+								:title="hasChanges ? 'Save your changes first' : 'Approve this variant'"
+								class="text-xs font-medium text-white bg-green-600 rounded px-2 py-0.5 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed">
+								Approve
+							</button>
+
+							<span v-if="variant.isNew"
+								class="text-xs bg-green-100 text-green-700 rounded px-2 py-0.5">New</span>
+							<span v-if="isEdited(variant) && isAdmin"
 								class="text-xs bg-blue-600 text-white rounded px-2 py-0.5">Edited</span>
 							<span v-if="variantHasDuplicate(index)"
 								class="text-xs bg-red-100 text-red-700 rounded px-2 py-0.5">Duplicate</span>
@@ -456,13 +617,18 @@ const saveChanges = async () => {
 							Fill in at least one field to save this variant.
 						</p>
 
+						<p v-if="isLocked(variant)" class="text-xs text-gray-400">
+							Only an admin can edit existing variants.
+						</p>
+
 						<div class="grid grid-cols-2 md:grid-cols-4 gap-3">
 							<div v-for="f in fieldDefs" :key="f.key">
 								<label :class="['form-label', isDup(index, f.key) ? '!text-red-600' : '']">
 									{{ f.label }}
 								</label>
-								<input v-model="variant[f.key]"
+								<input v-model="variant[f.key]" :disabled="isLocked(variant)"
 									:class="['form-input',
+										isLocked(variant) ? 'bg-gray-100 cursor-not-allowed' : '',
 										fieldChanged(variant, f.key) ? 'ring-1 ring-blue-300 !border-blue-400' : '',
 										isDup(index, f.key) ? '!border-red-500 !bg-red-50 ring-1 ring-red-300' : '']" />
 								<p v-if="isDup(index, f.key)" class="text-xs text-red-600 mt-1">
@@ -475,15 +641,16 @@ const saveChanges = async () => {
 						<div class="grid md:grid-cols-2 gap-4">
 							<div>
 								<label class="form-label">Other Specs</label>
-								<textarea v-model="variant.otherSpecs" rows="4"
+								<textarea v-model="variant.otherSpecs" rows="4" :disabled="isLocked(variant)"
 									:class="['form-input',
+										isLocked(variant) ? 'bg-gray-100 cursor-not-allowed' : '',
 										fieldChanged(variant, 'otherSpecs') ? 'ring-1 ring-blue-300 !border-blue-400' : '']"></textarea>
 							</div>
 
 							<div>
 								<label class="form-label mb-1 block">
 									Images
-									<span v-if="!variant.isNew" class="text-xs font-normal text-gray-400 ml-1">
+									<span v-if="!variant.isNew && isAdmin" class="text-xs font-normal text-gray-400 ml-1">
 										(click a tile to replace)
 									</span>
 								</label>
@@ -496,11 +663,12 @@ const saveChanges = async () => {
 											{{ image.removed ? 'Will be removed' : `Image ${imgIndex + 1}` }}
 										</span>
 
-										<input type="file" accept="image/*"
+										<input v-if="!isLocked(variant)" type="file" accept="image/*"
 											class="absolute inset-0 opacity-0 cursor-pointer"
 											@change="handleFileUpload($event, variant, imgIndex)" />
 
-										<button v-if="image.url" @click.stop="removeImage(variant, imgIndex)"
+										<button v-if="image.url && !isLocked(variant)"
+											@click.stop="removeImage(variant, imgIndex)"
 											class="upload-remove">✕</button>
 									</div>
 								</div>
@@ -514,10 +682,15 @@ const saveChanges = async () => {
 			<div v-if="hasChanges" class="sticky bottom-0 bg-white border-t mt-8 pt-4 flex justify-end">
 				<button @click="saveChanges" :disabled="!canSave"
 					class="btn-success disabled:opacity-50 disabled:cursor-not-allowed">
-					{{ isSaving ? 'Saving...' : 'Save Changes' }}
+					{{ isSaving ? 'Saving...' : (isAdmin ? 'Save Changes' : 'Submit for Approval') }}
 				</button>
 			</div>
 
 		</pageCard>
+
+		<!-- shown while the access check runs -->
+		<div v-else class="py-20 text-center text-gray-400">
+			Checking access...
+		</div>
 	</navigation>
 </template>

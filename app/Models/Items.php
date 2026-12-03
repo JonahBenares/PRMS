@@ -16,6 +16,9 @@ class Items extends Model
         'sub_cat_id',
         'sub_cat_name',
         'item_description',
+        'is_approved',
+        'approved_by',
+        'approved_date',
     ];
 
     public function item_variants(){

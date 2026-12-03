@@ -25,6 +25,63 @@ class ItemController extends Controller
         'rating'   => ['Rating',   'rating'],
     ];
 
+    /* ------------------- ROLE / APPROVAL HELPERS ------------------- */
+
+    /**
+     * ASSUMPTION: the logged-in user has a `role` attribute (same value /api/dashboard returns).
+     * Adjust if your role lives elsewhere (e.g. $user->employee->role).
+     */
+    private function isAdmin(Request $request): bool
+    {
+        return strtolower((string) optional($request->user())->role) === 'admin';
+    }
+
+    /**
+     * employees.id of the logged-in user (null if the user is not linked to an employee).
+     *
+     * ASSUMPTION: the users table has an `employee_id` column.
+     * If you use a relation instead, replace the body with:
+     *     return optional(optional($request->user())->employee)->id;
+     */
+    private function approverId(Request $request)
+    {
+        return optional($request->user())->id;
+    }
+
+    /**
+     * Error response when the current user has no employee id (so approved_by would be empty).
+     */
+    private function noEmployeeResponse()
+    {
+        return response()->json([
+            'status'  => 'error',
+            'message' => 'Your account is not linked to an employee record, so it cannot approve.'
+        ], 422);
+    }
+
+    /**
+     * Approval columns for a newly created record:
+     * admin (linked to an employee) = approved right away, anyone else = pending.
+     */
+    private function approvalFields(Request $request): array
+    {
+        $employeeId = $this->approverId($request);
+
+        if ($this->isAdmin($request) && $employeeId) {
+            return [
+                'is_approved'   => 1,
+                'approved_by'   => $employeeId,
+                'approved_date' => now(),
+            ];
+        }
+
+        return [
+            'is_approved'   => 0,
+            'approved_by'   => null,
+            'approved_date' => null,
+        ];
+    }
+
     /**
      * Return all items with variants
      */
@@ -59,7 +116,8 @@ class ItemController extends Controller
                     ->orWhere('color', 'like', $like)
                     ->orWhere('material', 'like', $like)
                     ->orWhere('uom', 'like', $like)
-                    ->orWhere('rating', 'like', $like);
+                    ->orWhere('rating', 'like', $like)
+                    ->orWhere('other_specs', 'like', $like);
                 });
             });
         }
@@ -72,12 +130,21 @@ class ItemController extends Controller
 
         // TRANSFORM (keep nested)
         $items->getCollection()->transform(function ($item) {
+            $pendingVariants = $item->item_variants->filter(fn ($v) => !(int) $v->is_approved)->count();
+
             return [
                 'id' => $item->id,
                 'item_code' => $item->item_code,
                 'item_description' => $item->item_description,
                 'category_name' => $item->category_name,
                 'sub_cat_name' => $item->sub_cat_name,
+
+                // approval info
+                'is_approved' => (int) $item->is_approved,
+                'approved_date' => $item->approved_date,
+                'pending_variants' => $pendingVariants,
+                // true when an admin still has something to approve on this item
+                'has_pending' => !(int) $item->is_approved || $pendingVariants > 0,
 
                 'item_variants' => $item->item_variants->map(function ($v) {
                     return [
@@ -95,12 +162,16 @@ class ItemController extends Controller
                         'img1' => $v->img1,
                         'img2' => $v->img2,
                         'img3' => $v->img3,
+                        'is_approved' => (int) $v->is_approved,
                     ];
                 }),
             ];
         });
 
-        return response()->json($items);
+        // is_admin lets the list page show/hide the Approve buttons (checked by the server on every fetch)
+        return response()->json($items->toArray() + [
+            'is_admin' => $this->isAdmin($request),
+        ]);
     }
 
 
@@ -160,6 +231,7 @@ class ItemController extends Controller
 
     /**
      * Store item + variants
+     * Admin: saved as approved. Anyone else: saved as pending approval.
      */
     public function store(Request $request)
     {
@@ -183,7 +255,10 @@ class ItemController extends Controller
             return response()->json(['status' => 'error', 'message' => $error], 422);
         }
 
-        DB::transaction(function () use ($request, &$item) {
+        // admin = approved now, others = pending (same value for the item and all its variants)
+        $approval = $this->approvalFields($request);
+
+        DB::transaction(function () use ($request, $approval, &$item) {
 
             // Generate next item code
             $lastItem = Items::whereNotNull('item_code')->where('item_code', '!=', '')->orderBy('id', 'desc')->first();
@@ -204,7 +279,7 @@ class ItemController extends Controller
                 'sub_cat_id'        => $sub->id,
                 'sub_cat_name'      => $sub->sub_cat_name,
                 'item_description'  => trim($request->item_description),
-            ]);
+            ] + $approval);
 
             // Handle variants
             foreach ($request->variants as $index => $variant) {
@@ -242,14 +317,19 @@ class ItemController extends Controller
                     'img1'              => $img1,
                     'img2'              => $img2,
                     'img3'              => $img3,
-                ]);
+                ] + $approval);
             }
         });
 
+        $approved = (int) $approval['is_approved'] === 1;
+
         return response()->json([
             'status' => 'success',
-            'message' => 'Item and variants saved successfully',
+            'message' => $approved
+                ? 'Item and variants saved successfully'
+                : 'Item submitted. It will be available once an admin approves it.',
             'item_id' => $item->id,
+            'is_approved' => $approved ? 1 : 0,
         ]);
     }
 
@@ -265,10 +345,19 @@ class ItemController extends Controller
 
     /**
      * Add new variants to existing item
+     * Admin: approved now. Anyone else: pending approval (and only if the item is already approved).
      */
     public function addVariants(Request $request, $id)
     {
         $item = Items::with('item_variants')->findOrFail($id);
+
+        // non-admins can only add variants to an item that is already approved
+        if (!$this->isAdmin($request) && !(int) $item->is_approved) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'This item is still pending approval. Variants can be added once it is approved.'
+            ], 403);
+        }
 
         $request->validate([
             'variants' => 'nullable|array',
@@ -280,7 +369,9 @@ class ItemController extends Controller
             return response()->json(['status' => 'error', 'message' => $error], 422);
         }
 
-        DB::transaction(function () use ($request, $item) {
+        $approval = $this->approvalFields($request);
+
+        DB::transaction(function () use ($request, $item, $approval) {
             foreach ($request->variants ?? [] as $index => $variantData) {
 
                 $variantCode = $variantData['variant_item_code'];
@@ -315,21 +406,30 @@ class ItemController extends Controller
                     'img1' => $img1,
                     'img2' => $img2,
                     'img3' => $img3,
-                ]);
+                ] + $approval);
             }
         });
 
         return response()->json([
             'status' => 'success',
-            'message' => 'New variants added successfully'
+            'message' => (int) $approval['is_approved'] === 1
+                ? 'New variants added successfully'
+                : 'New variants submitted for admin approval',
         ]);
     }
 
     /**
-     * Update existing variants (text fields + photos)
+     * Update existing variants (text fields + photos) - ADMIN ONLY
      */
     public function updateVariants(Request $request, $id)
     {
+        if (!$this->isAdmin($request)) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Only an admin can edit existing variants.'
+            ], 403);
+        }
+
         $item = Items::with('item_variants')->findOrFail($id);
 
         $request->validate([
@@ -404,6 +504,109 @@ class ItemController extends Controller
         return response()->json([
             'status'  => 'success',
             'message' => 'Variants updated successfully',
+        ]);
+    }
+
+    /**
+     * Approve an item - ADMIN ONLY
+     * - approves the item itself if it is still pending
+     * - approves every pending variant of the item
+     */
+    public function approve(Request $request, $id)
+    {
+        if (!$this->isAdmin($request)) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Only an admin can approve items.'
+            ], 403);
+        }
+
+        // approved_by must be an employee id
+        $employeeId = $this->approverId($request);
+        if (!$employeeId) return $this->noEmployeeResponse();
+
+        $item = Items::findOrFail($id);
+
+        $stamp = [
+            'is_approved'   => 1,
+            'approved_by'   => $employeeId,
+            'approved_date' => now(),
+        ];
+
+        $approvedSomething = false;
+
+        DB::transaction(function () use ($item, $stamp, &$approvedSomething) {
+            if (!(int) $item->is_approved) {
+                Items::where('id', $item->id)->update($stamp);
+                $approvedSomething = true;
+            }
+
+            $count = ItemVariants::where('item_id', $item->id)
+                ->where('is_approved', 0)
+                ->update($stamp);
+
+            if ($count > 0) {
+                $approvedSomething = true;
+            }
+        });
+
+        if (!$approvedSomething) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Nothing to approve.'
+            ], 422);
+        }
+
+        return response()->json([
+            'status'  => 'success',
+            'message' => 'Item approved successfully',
+        ]);
+    }
+
+    /**
+     * Approve ONE variant - ADMIN ONLY
+     * The item itself must already be approved (otherwise approve the item instead).
+     */
+    public function approveVariant(Request $request, $id, $variantId)
+    {
+        if (!$this->isAdmin($request)) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Only an admin can approve variants.'
+            ], 403);
+        }
+
+        // approved_by must be an employee id
+        $employeeId = $this->approverId($request);
+        if (!$employeeId) return $this->noEmployeeResponse();
+
+        $item = Items::findOrFail($id);
+
+        if (!(int) $item->is_approved) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Approve the item first.'
+            ], 422);
+        }
+
+        $variant = ItemVariants::where('item_id', $item->id)->findOrFail($variantId);
+
+        if ((int) $variant->is_approved) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Variant is already approved.'
+            ], 422);
+        }
+
+        ItemVariants::where('id', $variant->id)->update([
+            'is_approved'   => 1,
+            'approved_by'   => $employeeId,
+            'approved_date' => now(),
+        ]);
+
+        return response()->json([
+            'status'  => 'success',
+            'message' => 'Variant approved successfully',
         ]);
     }
 

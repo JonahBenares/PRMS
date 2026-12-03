@@ -98,6 +98,8 @@ class ItemSeeder extends Seeder
                     'sub_cat_id'       => $sub->id,
                     'sub_cat_name'     => $sub->sub_cat_name,
                     'item_description' => $desc,
+                    // approved, with approved_by / approved_date left empty = added by an admin
+                    'is_approved'      => 1,
                     'created_at'       => $now,
                     'updated_at'       => $now,
                 ];
@@ -129,6 +131,8 @@ class ItemSeeder extends Seeder
                         'img1'        => null,
                         'img2'        => null,
                         'img3'        => null,
+                        // approved, with approved_by / approved_date left empty = added by an admin
+                        'is_approved' => 1,
                         'created_at'  => $now,
                         'updated_at'  => $now,
                     ];

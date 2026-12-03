@@ -25,6 +25,9 @@ class ItemVariants extends Model
         'img1',
         'img2',
         'img3',
+        'is_approved',
+        'approved_by',
+        'approved_date',
     ];
 
     public function items(){

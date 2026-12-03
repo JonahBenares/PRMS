@@ -102,6 +102,8 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
     Route::get('/items/last_series', [ItemController::class, 'getNextItemAndVariantCodes']);
     Route::get('/items/check_description', [ItemController::class, 'checkDescription']);
     Route::post('/items/{id}/update-variants', [ItemController::class, 'updateVariants']);
+    Route::post('/items/{id}/approve', [ItemController::class, 'approve']);
+    Route::post('/items/{id}/variants/{variantId}/approve', [ItemController::class, 'approveVariant']);
     Route::get('/items', [ItemController::class, 'index']);
     Route::post('/items', [ItemController::class, 'store']);
 

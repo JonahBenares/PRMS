@@ -10,6 +10,14 @@ import {
 } from '@heroicons/vue/24/solid'
 
 // -------------------
+// ROLE: comes from the items API (checked by the server on every fetch)
+// -------------------
+const isAdmin = ref(false)
+
+// the actions column is shown to everyone (Add / Edit for all, Approve for admin)
+const colCount = 5
+
+// -------------------
 // SERVER-SIDE TABLE (search / page / per_page all handled by the API)
 // -------------------
 const items = ref([])
@@ -43,6 +51,8 @@ const fetchData = async () => {
 		})
 
 		if (myId !== requestId) return
+
+		isAdmin.value = !!res.data.is_admin
 
 		items.value = res.data.data
 		total.value = res.data.total
@@ -83,6 +93,49 @@ onUnmounted(() => {
 	clearTimeout(searchTimer)
 	if (controller) controller.abort()
 })
+
+// -------------------
+// APPROVE (admin only)
+// -------------------
+const approvingId = ref(null)
+const approvingVariantId = ref(null)
+
+// approve a pending ITEM + all of its variants
+// (an already-approved item never gets this button: its pending variants are approved one by one)
+const approveItem = async (item) => {
+	if (!isAdmin.value || approvingId.value) return
+
+	if (!confirm(`Approve item ${item.item_code} and all its variants?`)) return
+
+	try {
+		approvingId.value = item.id
+		await axios.post(`/api/items/${item.id}/approve`)
+		await fetchData()
+	} catch (error) {
+		console.error('Error approving item:', error)
+		alert(error.response?.data?.message || 'Failed to approve item')
+	} finally {
+		approvingId.value = null
+	}
+}
+
+// approve ONE variant (the item must already be approved)
+const approveVariant = async (item, v) => {
+	if (!isAdmin.value || approvingVariantId.value) return
+
+	if (!confirm(`Approve variant ${v.variant_item_code}?`)) return
+
+	try {
+		approvingVariantId.value = v.id
+		await axios.post(`/api/items/${item.id}/variants/${v.id}/approve`)
+		await fetchData()
+	} catch (error) {
+		console.error('Error approving variant:', error)
+		alert(error.response?.data?.message || 'Failed to approve variant')
+	} finally {
+		approvingVariantId.value = null
+	}
+}
 
 // -------------------
 // EXPAND / COLLAPSE VARIANTS
@@ -199,6 +252,7 @@ const previewStyle = computed(() => {
 							{{ allExpanded ? 'Collapse all' : 'Expand all' }}
 						</button>
 
+						<!-- everyone can add (non-admin items go to admin for approval) -->
 						<a href="/masterfile/items/add"
 							class="w-full sm:w-auto inline-flex items-center justify-center gap-2
 							px-4 py-2 bg-blue-600 text-white text-sm font-medium
@@ -230,7 +284,9 @@ const previewStyle = computed(() => {
 								<th class="px-4 py-3">Description</th>
 								<th class="px-4 py-3">Category</th>
 								<th class="px-4 py-3">Subcategory</th>
-								<th class="pl-4 pr-6 py-3 w-20">
+
+								<!-- actions column -->
+								<th class="pl-4 pr-6 py-3 w-40">
 									<div class="flex justify-end">
 										<Bars3Icon class="size-4" />
 									</div>
@@ -252,12 +308,23 @@ const previewStyle = computed(() => {
 									</td>
 
 									<td class="px-4 py-2">
-										<div class="flex items-center gap-2">
+										<div class="flex items-center gap-2 flex-wrap">
 											<span>{{ item.item_description }}</span>
 											<span
 												class="text-xs font-semibold bg-blue-100 text-blue-700 rounded-full px-2 py-0.5 whitespace-nowrap">
 												{{ variantsOf(item).length }}
 												{{ variantsOf(item).length === 1 ? 'variant' : 'variants' }}
+											</span>
+
+											<!-- pending badges -->
+											<span v-if="!item.is_approved"
+												class="text-xs font-semibold bg-amber-100 text-amber-700 rounded-full px-2 py-0.5 whitespace-nowrap">
+												Pending approval
+											</span>
+											<span v-else-if="item.pending_variants > 0"
+												class="text-xs font-semibold bg-amber-100 text-amber-700 rounded-full px-2 py-0.5 whitespace-nowrap">
+												{{ item.pending_variants }} pending
+												{{ item.pending_variants === 1 ? 'variant' : 'variants' }}
 											</span>
 										</div>
 									</td>
@@ -270,13 +337,24 @@ const previewStyle = computed(() => {
 										{{ item.sub_cat_name }}
 									</td>
 
-									<!-- one general edit per item (edits the item's variants too) -->
+									<!-- actions -->
 									<td class="pl-4 pr-6 py-2">
-										<div class="flex justify-end">
+										<div class="flex items-center justify-end gap-2">
+											<!-- Approve: admin only, only while the ITEM itself is pending
+											     (approves the item + all its variants).
+											     Approved items with new variants: approve per variant below. -->
+											<button v-if="isAdmin && !item.is_approved"
+												@click.stop="approveItem(item)"
+												:disabled="approvingId === item.id"
+												class="px-3 py-1 text-xs font-medium text-white bg-green-600 rounded-md hover:bg-green-700 transition disabled:opacity-50">
+												{{ approvingId === item.id ? '...' : 'Approve' }}
+											</button>
+
+											<!-- Edit: admin edits everything, others can only add variants -->
 											<a :href="`/masterfile/items/edit/${item.id}`"
 												@click.stop
 												class="p-2 -mr-2 rounded-md text-blue-600 hover:bg-blue-100 inline-flex"
-												title="Edit item and variants">
+												:title="isAdmin ? 'Edit item and variants' : 'View item / add variants'">
 												<PencilSquareIcon class="w-4 h-4" />
 											</a>
 										</div>
@@ -285,7 +363,7 @@ const previewStyle = computed(() => {
 
 								<!-- VARIANTS (nested) -->
 								<tr v-if="expanded[item.id]">
-									<td colspan="5" class="bg-gray-50 p-0">
+									<td :colspan="colCount" class="bg-gray-50 p-0">
 										<!-- 4px border + 20px left padding = 24px, same as the 24px on the right -->
 										<div class="border-l-4 border-blue-600 pl-5 pr-6 py-3 overflow-x-auto">
 											<table class="w-full text-xs">
@@ -312,6 +390,17 @@ const previewStyle = computed(() => {
 																class="text-xs border border-blue-200 bg-white text-blue-700 rounded px-2 py-0.5 font-medium">
 																{{ v.variant_item_code }}
 															</span>
+															<span v-if="!v.is_approved"
+																class="ml-1 text-[10px] font-semibold bg-amber-100 text-amber-700 rounded px-1.5 py-0.5">
+																Pending
+															</span>
+															<!-- approve this variant alone (item must already be approved) -->
+															<button v-if="isAdmin && !v.is_approved && item.is_approved"
+																@click="approveVariant(item, v)"
+																:disabled="approvingVariantId === v.id"
+																class="ml-1 text-[10px] font-medium text-white bg-green-600 rounded px-1.5 py-0.5 hover:bg-green-700 disabled:opacity-50">
+																{{ approvingVariantId === v.id ? '...' : 'Approve' }}
+															</button>
 														</td>
 														<td class="px-2 py-2">{{ dash(v.part_no) }}</td>
 														<td class="px-2 py-2">{{ dash(v.type) }}</td>
@@ -357,13 +446,13 @@ const previewStyle = computed(() => {
 							</template>
 
 							<tr v-if="loading && items.length === 0">
-								<td colspan="5" class="py-10 text-center text-gray-400">
+								<td :colspan="colCount" class="py-10 text-center text-gray-400">
 									Loading...
 								</td>
 							</tr>
 
 							<tr v-if="!loading && items.length === 0">
-								<td colspan="5" class="py-10 text-center text-gray-500">
+								<td :colspan="colCount" class="py-10 text-center text-gray-500">
 									No items found.
 								</td>
 							</tr>

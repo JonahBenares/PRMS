@@ -27,6 +27,12 @@ return new class extends Migration
             $table->string('img1')->nullable();
             $table->string('img2')->nullable();
             $table->string('img3')->nullable();
+
+            // approval (0 = pending, 1 = approved)
+            $table->tinyInteger('is_approved')->default(0)->index();
+            $table->foreignId('approved_by')->nullable()->index();   // employees.id of the approver
+            $table->timestamp('approved_date')->nullable();
+
             $table->timestamps();
         });
     }

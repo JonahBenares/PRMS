@@ -19,6 +19,12 @@ return new class extends Migration
             $table->integer('sub_cat_id')->default(0)->index();
             $table->string('sub_cat_name')->nullable();
             $table->string('item_description')->nullable()->unique();
+
+            // approval (0 = pending, 1 = approved)
+            $table->tinyInteger('is_approved')->default(0)->index();
+            $table->foreignId('approved_by')->nullable()->index();   // employees.id of the approver
+            $table->timestamp('approved_date')->nullable();
+
             $table->timestamps();
         });
     }

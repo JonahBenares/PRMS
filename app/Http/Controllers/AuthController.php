@@ -93,6 +93,7 @@ class AuthController extends Controller
 
         return response()->json([
             'first_name' => $this->firstName($employee),
+            'role'       => $employee->role,
         ]);
     }
 
