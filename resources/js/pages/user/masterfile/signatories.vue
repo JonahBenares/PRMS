@@ -33,13 +33,11 @@ const normalize = (str) => (str || '').trim().toLowerCase()
 // -------------------
 // ROLES (the logged-in user comes from /api/user, same as Employees.vue)
 //   Admin      -> all features
-//   Super User -> view + ADD employees to an existing signatory
+//   Power User -> view + ADD employees to an existing signatory
 //                 (can't remove employees, edit name/order/default, reorder, add or delete a signatory)
 //   anyone else -> view only
 // The server enforces the same rules, this only hides what the user can't do.
 // -------------------
-const SUPER_USER_ROLES = ['super user', 'superuser', 'super_user']
-
 const currentUser = ref(null)
 
 const getCurrentUser = async () => {
@@ -47,16 +45,47 @@ const getCurrentUser = async () => {
         const response = await axios.get('/api/user')
         currentUser.value = response.data.user ?? response.data
     } catch (err) {
-        console.error(err)
+        if (err.response?.status === 401) currentUser.value = null // logged out -> view only
+        else console.error(err)
     }
 }
 
 const role = computed(() => normalize(currentUser.value?.role))
 const isAdmin = computed(() => role.value === 'admin')
-const isSuperUser = computed(() => SUPER_USER_ROLES.includes(role.value))
+const isPowerUser = computed(() => role.value === 'power user')
 
-// can open the edit modal (a Super User only gets "add employees" in it)
-const canEdit = computed(() => isAdmin.value || isSuperUser.value)
+// can open the edit modal (a Power User only gets "add employees" in it)
+const canEdit = computed(() => isAdmin.value || isPowerUser.value)
+
+// role badge next to the title (updates live with the role)
+const roleLabel = computed(() => isAdmin.value ? 'Admin' : isPowerUser.value ? 'Power User' : 'View only')
+const roleBadgeClass = computed(() =>
+    isAdmin.value ? 'bg-purple-50 text-purple-700 ring-purple-200'
+        : isPowerUser.value ? 'bg-amber-50 text-amber-700 ring-amber-200'
+        : 'bg-blue-50 text-blue-700 ring-blue-200'
+)
+
+// REAL-TIME ROLE CHECK: the role is re-read from /api/user every 30 seconds and whenever the
+// tab gets focus again, so a role change by an Admin shows up without reloading the page.
+const ROLE_CHECK_MS = 30000
+let roleTimer = null
+const onVisibility = () => { if (document.visibilityState === 'visible') getCurrentUser() }
+
+const accessNotice = ref('')
+let noticeTimer = null
+
+watch(role, (now, before) => {
+    if (!before || now === before) return // first load, nothing changed
+
+    // the role changed while the page was open: drop whatever the new role may not do
+    if (isReordering.value) cancelReorder()
+    if (showModal.value) showModal.value = false
+    closeDropdown()
+
+    accessNotice.value = `Your access changed to ${roleLabel.value}. The page was updated.`
+    clearTimeout(noticeTimer)
+    noticeTimer = setTimeout(() => { accessNotice.value = '' }, 6000)
+})
 
 // -------------------
 // FETCH
@@ -105,11 +134,18 @@ const onWindowScroll = (e) => {
 onMounted(() => {
     getCurrentUser()
     fetchOptions()
+    roleTimer = setInterval(getCurrentUser, ROLE_CHECK_MS)
+    window.addEventListener('focus', getCurrentUser)
+    document.addEventListener('visibilitychange', onVisibility)
     document.addEventListener('mousedown', onDocumentMouseDown)
     window.addEventListener('scroll', onWindowScroll, true)
     window.addEventListener('resize', closeDropdown)
 })
 onBeforeUnmount(() => {
+    clearInterval(roleTimer)
+    clearTimeout(noticeTimer)
+    window.removeEventListener('focus', getCurrentUser)
+    document.removeEventListener('visibilitychange', onVisibility)
     document.removeEventListener('mousedown', onDocumentMouseDown)
     window.removeEventListener('scroll', onWindowScroll, true)
     window.removeEventListener('resize', closeDropdown)
@@ -322,7 +358,7 @@ const modalSignatory = reactive({
 });
 const errors = reactive({ signatory_name: "", order_no: "", employee_ids: "", default_employee_id: "" });
 
-// Super User editing: only "add employees" is allowed (name, order, default and removals are locked)
+// Power User editing: only "add employees" is allowed (name, order, default and removals are locked)
 const limitedEdit = computed(() => isEdit.value && !isAdmin.value)
 const canRemoveEmployee = (id) => isAdmin.value || !originalEmployeeIds.value.includes(id)
 
@@ -531,6 +567,14 @@ const deleteSignatory = async (item) => {
         <section class="items-center justify-center py-8 fade-up">
             <div class="bg-white border border-white/20 rounded-2xl shadow-xl max-w-6xl mx-auto">
 
+                <!-- Shown when the role changes while the page is open -->
+                <div
+                    v-if="accessNotice"
+                    class="mx-6 mt-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800"
+                >
+                    {{ accessNotice }}
+                </div>
+
                 <!-- Company / Location -->
                 <div class="px-6 pt-6 pb-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
@@ -565,7 +609,15 @@ const deleteSignatory = async (item) => {
                 <!-- Header -->
                 <div class="px-6 py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-t">
                     <div class="flex flex-col gap-1">
-                        <h2 class="text-2xl font-bold text-gray-600">Signatories</h2>
+                        <div class="flex items-center gap-3">
+                            <h2 class="text-2xl font-bold text-gray-600">Signatories</h2>
+                            <span
+                                v-if="currentUser"
+                                :class="['inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium ring-1 ring-inset', roleBadgeClass]"
+                            >
+                                {{ roleLabel }}
+                            </span>
+                        </div>
                         <p v-if="!isReady" class="text-sm text-gray-500">
                             Select a company and location to manage signatories
                         </p>
@@ -659,7 +711,7 @@ const deleteSignatory = async (item) => {
                                     <th v-if="isReordering" class="px-3 py-3 w-1"></th>
                                     <th class="px-6 py-3 w-1">Order</th>
                                     <th class="px-6 py-3">Signatory</th>
-                                    <th class="px-6 py-3">Employees</th>
+                                    <th class="px-6 py-3" :class="canEdit ? '' : 'w-1/2'">Employees</th>
                                     <th v-if="canEdit" class="px-6 py-3 w-1">
                                         <div class="flex justify-center">
                                             <Bars3Icon class="size-4" />
@@ -721,7 +773,7 @@ const deleteSignatory = async (item) => {
                                         <span v-else class="text-gray-400">—</span>
                                     </td>
 
-                                    <!-- Actions: Admin = edit + delete, Super User = edit (add employees only) -->
+                                    <!-- Actions: Admin = edit + delete, Power User = edit (add employees only) -->
                                     <td v-if="canEdit" class="px-6 py-2 text-right">
                                         <div v-if="!isReordering" class="inline-flex items-center gap-1">
                                             <button
@@ -771,7 +823,7 @@ const deleteSignatory = async (item) => {
             </template>
 
             <div class="flex flex-col gap-4">
-                <!-- Super User: only adding employees is allowed -->
+                <!-- Power User: only adding employees is allowed -->
                 <p
                     v-if="limitedEdit"
                     class="rounded-lg bg-blue-50 border border-blue-200 px-3 py-2 text-xs text-blue-800"

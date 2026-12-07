@@ -23,14 +23,14 @@ class SignatoryController extends Controller
         return $this->role($request) === 'admin';
     }
 
-    private function isSuperUser(Request $request): bool
+    private function isPowerUser(Request $request): bool
     {
-        return $this->role($request) === 'super user';
+        return $this->role($request) === 'power user';
     }
 
-    // Super User can only ADD employees to an existing signatory:
+    // Power User can only ADD employees to an existing signatory:
     // name, order, default employee must stay the same and no employee may be removed
-    private function checkSuperUserUpdate(Request $request, Signatory $signatory)
+    private function checkPowerUserUpdate(Request $request, Signatory $signatory)
     {
         $signatory->load('employees:employees.id');
 
@@ -57,36 +57,13 @@ class SignatoryController extends Controller
     {
         $data = [];
 
-        foreach ($request->employee_ids as $employeeId) {
+        foreach ((array) $request->employee_ids as $employeeId) {
             $data[$employeeId] = [
                 'default' => (int) $employeeId === (int) $request->default_employee_id ? 1 : 0,
             ];
         }
 
         return $data;
-    }
-
-    // Name is unique per location, at least one employee, default must be one of the assigned
-    private function validateForm(Request $request, $locationId, $ignoreId = null)
-    {
-        $request->validate([
-            'signatory_name' => [
-                'required', 'string', 'max:100',
-                Rule::unique('signatories_head', 'signatory_name')
-                    ->where('company_location_id', $locationId)
-                    ->ignore($ignoreId),
-            ],
-            'order_no'            => 'required|integer|min:1',
-            'employee_ids'        => 'required|array|min:1',
-            'employee_ids.*'      => 'integer|distinct|exists:employees,id',
-            'default_employee_id' => ['required', 'integer', Rule::in($request->input('employee_ids', []))],
-        ], [
-            'signatory_name.unique'       => 'This signatory name already exists.',
-            'employee_ids.required'       => 'Assign at least one employee.',
-            'employee_ids.min'            => 'Assign at least one employee.',
-            'default_employee_id.required'=> 'Select a default employee.',
-            'default_employee_id.in'      => 'The default employee must be one of the assigned employees.',
-        ]);
     }
 
     // Order must not be used already and must not skip a number (e.g. 5 while 4 is missing)
@@ -172,11 +149,10 @@ class SignatoryController extends Controller
             ],
         ]);
 
-        $this->validateForm($request, $request->company_location_id);
         $this->checkOrder($request->company_location_id, $request->order_no);
 
         $data = $request->only('company_id', 'company_location_id', 'signatory_name', 'order_no');
-        $data['signatory_name'] = trim($data['signatory_name']);
+        $data['signatory_name'] = trim($data['signatory_name'] ?? '');
 
         $signatory = DB::transaction(function () use ($data, $request) {
             $signatory = Signatory::create($data);
@@ -192,17 +168,16 @@ class SignatoryController extends Controller
     {
         $signatory = Signatory::findOrFail($id);
 
-        if ($this->isSuperUser($request)) {
-            $this->checkSuperUserUpdate($request, $signatory);
+        if ($this->isPowerUser($request)) {
+            $this->checkPowerUserUpdate($request, $signatory);
         } elseif (!$this->isAdmin($request)) {
             abort(403, 'You are not allowed to edit signatories.');
         }
 
-        $this->validateForm($request, $signatory->company_location_id, $signatory->id);
         $this->checkOrder($signatory->company_location_id, $request->order_no, $signatory->id);
 
         $data = $request->only('signatory_name', 'order_no');
-        $data['signatory_name'] = trim($data['signatory_name']);
+        $data['signatory_name'] = trim($data['signatory_name'] ?? '');
 
         DB::transaction(function () use ($signatory, $data, $request) {
             $signatory->update($data);
