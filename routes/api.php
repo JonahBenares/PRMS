@@ -14,6 +14,7 @@ use App\Http\Controllers\QualifierController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\PRLocationController;
 use App\Http\Controllers\ItemController;
+use App\Http\Controllers\SignatoryController;
 use App\Http\Controllers\PRController;
 
 /*
@@ -140,6 +141,12 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
     Route::post('/pr-locations', [PRLocationController::class, 'store']);
     Route::put('/pr-locations/{id}', [PRLocationController::class, 'update']);
     Route::delete('/pr-locations/{id}', [PRLocationController::class, 'destroy']);
+
+    // SIGNATORY
+    Route::get('/signatories/all_company', [SignatoryController::class, 'all_company']);
+    Route::get('/signatories/all_employee', [SignatoryController::class, 'all_employee']);
+    Route::post('/signatories/reorder', [SignatoryController::class, 'reorder']);
+    Route::apiResource('signatories', SignatoryController::class)->only(['index', 'store', 'update', 'destroy']);
 
 
     // PURCHASE REQUESTS

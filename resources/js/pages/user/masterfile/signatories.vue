@@ -1,272 +1,936 @@
 <script setup>
-    import { ref, reactive } from "vue";
-    import { Bars3Icon, PlusIcon, PencilSquareIcon, XMarkIcon , Cog6ToothIcon} from '@heroicons/vue/24/solid';
-    import navigation from "@/components/layouts/navigation.vue";
-    import modal from "@/components/modal.vue";
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from "vue";
+import axios from "axios";
+import { Bars3Icon, PlusIcon, XMarkIcon, PencilSquareIcon, ExclamationTriangleIcon, ArrowsUpDownIcon, ChevronDownIcon, MagnifyingGlassIcon, TrashIcon } from '@heroicons/vue/24/solid';
+import navigation from "@/components/layouts/navigation.vue";
+import modal from "@/components/modal.vue";
+import searchselect from "@/composables/searchselect.vue";
 
-    // Company / Location state
-    const companies = ref(['CENPRI', 'ENERGREEN']);
-    const locations = ref({
-    'CENPRI': ['Bacolod', 'Bago'],
-    'ENERGREEN': ['Manila']
-    });
-    const selectedCompany = ref(companies.value[0]);
-    const selectedLocation = ref(locations.value[selectedCompany.value][0]);
+// No useTable / pagination here: the list is small and must be shown whole for drag & drop ordering
 
-    // Sample employees (for UI-only)
-    const employees = [
-    { id: 1, name: 'John Doe' },
-    { id: 2, name: 'Mary Smith' },
-    { id: 3, name: 'Alice F.' },
-    { id: 4, name: 'Mike L.' },
-    ]
+const companies = ref([])
+const employees = ref([])
+const signatories = ref([])
+const loading = ref(false)
+const isSaving = ref(false)
 
-    // Signatory table
-    const signatories = ref([
-    { id: 1, name: 'Prepared By', order: 1, defaultEmployee: 1, assigned: [1,2] },
-    { id: 2, name: 'Reviewed By', order: 2, defaultEmployee: 3, assigned: [3] },
-    ])
+// Company / Location (ids)
+const selectedCompany = ref('')
+const selectedLocation = ref('')
 
-    // Modal state
-    const showModal = ref(false)
-    const isEdit = ref(false)
-    const modalItem = reactive({
+const locations = computed(() =>
+    companies.value.find(c => c.id === selectedCompany.value)?.companylocation ?? []
+)
+
+// list + Add button only show when BOTH are selected
+const isReady = computed(() => !!selectedCompany.value && !!selectedLocation.value)
+
+// -------------------
+// HELPERS
+// -------------------
+const normalize = (str) => (str || '').trim().toLowerCase()
+
+// -------------------
+// ROLES (the logged-in user comes from /api/user, same as Employees.vue)
+//   Admin      -> all features
+//   Super User -> view + ADD employees to an existing signatory
+//                 (can't remove employees, edit name/order/default, reorder, add or delete a signatory)
+//   anyone else -> view only
+// The server enforces the same rules, this only hides what the user can't do.
+// -------------------
+const SUPER_USER_ROLES = ['super user', 'superuser', 'super_user']
+
+const currentUser = ref(null)
+
+const getCurrentUser = async () => {
+    try {
+        const response = await axios.get('/api/user')
+        currentUser.value = response.data.user ?? response.data
+    } catch (err) {
+        console.error(err)
+    }
+}
+
+const role = computed(() => normalize(currentUser.value?.role))
+const isAdmin = computed(() => role.value === 'admin')
+const isSuperUser = computed(() => SUPER_USER_ROLES.includes(role.value))
+
+// can open the edit modal (a Super User only gets "add employees" in it)
+const canEdit = computed(() => isAdmin.value || isSuperUser.value)
+
+// -------------------
+// FETCH
+// -------------------
+const fetchOptions = async () => {
+    try {
+        const [companyRes, employeeRes] = await Promise.all([
+            axios.get('/api/signatories/all_company'),
+            axios.get('/api/signatories/all_employee'),
+        ])
+        companies.value = companyRes.data.company
+        employees.value = employeeRes.data.employee
+    } catch (err) {
+        console.error(err)
+    }
+}
+
+const fetchData = async () => {
+    if (!isReady.value) {
+        signatories.value = []
+        return
+    }
+
+    try {
+        loading.value = true
+        const res = await axios.get('/api/signatories', {
+            params: { company_location_id: selectedLocation.value }
+        })
+        signatories.value = res.data
+    } catch (err) {
+        console.error(err)
+    } finally {
+        loading.value = false
+    }
+}
+
+const onDocumentMouseDown = (e) => {
+    if (!e.target.closest('[data-emp-dropdown]')) closeDropdown()
+}
+
+const onWindowScroll = (e) => {
+    if (e.target?.closest?.('[data-emp-dropdown]')) return // scrolling inside the list is fine
+    closeDropdown()
+}
+
+onMounted(() => {
+    getCurrentUser()
+    fetchOptions()
+    document.addEventListener('mousedown', onDocumentMouseDown)
+    window.addEventListener('scroll', onWindowScroll, true)
+    window.addEventListener('resize', closeDropdown)
+})
+onBeforeUnmount(() => {
+    document.removeEventListener('mousedown', onDocumentMouseDown)
+    window.removeEventListener('scroll', onWindowScroll, true)
+    window.removeEventListener('resize', closeDropdown)
+})
+
+watch(selectedCompany, () => { selectedLocation.value = '' })
+watch(selectedLocation, fetchData)
+
+const employeeName = (id) => employees.value.find(e => e.id === id)?.employee_name ?? '—'
+const assignedIds = (item) => item.employees.map(e => e.id)
+const isDefault = (emp) => Number(emp.pivot.default) === 1
+const defaultEmployee = (item) => item.employees.find(isDefault)
+const defaultId = (item) => defaultEmployee(item)?.id ?? null
+const shownEmployee = (item) => defaultEmployee(item) ?? item.employees[0]
+const employeeLabel = (emp) => `${emp.employee_name}${isDefault(emp) ? ' (Default)' : ''}`
+
+// List display: one "Employees" column that previews the dropdown shown when a PR is created.
+// The default employee is preselected and the options are only the employees added to this signatory.
+// (Preview only - options can be searched but not selected.)
+const previewOptions = (item) =>
+    [...item.employees].sort((a, b) =>
+        Number(isDefault(b)) - Number(isDefault(a)) || a.employee_name.localeCompare(b.employee_name)
+    )
+
+// Searchable employee dropdown (one open at a time)
+const vFocus = { mounted: (el) => el.focus() }
+const openDropdownId = ref(null)
+const dropdownSearch = ref('')
+const dropdownPos = reactive({ top: 0, left: 0, maxHeight: 224 })
+
+const closeDropdown = () => {
+    openDropdownId.value = null
+    dropdownSearch.value = ''
+}
+
+const toggleDropdown = (item, e) => {
+    if (isReordering.value) return
+    if (openDropdownId.value === item.id) return closeDropdown()
+
+    // always open BELOW the trigger (fixed position, so the table can't clip it)
+    const rect = e.currentTarget.getBoundingClientRect()
+    dropdownPos.top = rect.bottom + 4
+    dropdownPos.left = Math.max(8, Math.min(rect.left, window.innerWidth - 296))
+    dropdownPos.maxHeight = Math.max(120, Math.min(224, window.innerHeight - rect.bottom - 80))
+
+    dropdownSearch.value = ''
+    openDropdownId.value = item.id
+}
+
+const openItem = computed(() =>
+    displayList.value.find(i => i.id === openDropdownId.value) ?? null
+)
+
+const filteredOptions = (item) => {
+    const q = normalize(dropdownSearch.value)
+    return previewOptions(item).filter(emp => normalize(emp.employee_name).includes(q))
+}
+
+const signatoryNameExists = (name, excludeId = null) =>
+    signatories.value.some(s =>
+        s.id !== excludeId && normalize(s.signatory_name) === normalize(name)
+    )
+
+// Duplicate order + missing order (e.g. using 5 while 4 does not exist)
+const getOrderError = (value, excludeId = null) => {
+    const n = Number(value)
+    if (!Number.isInteger(n) || n < 1) return 'Order must be a whole number starting at 1.'
+
+    const others = signatories.value.filter(s => s.id !== excludeId)
+
+    const clash = others.find(s => Number(s.order_no) === n)
+    if (clash) return `Order ${n} is already used by "${clash.signatory_name}".`
+
+    const used = new Set([...others.map(s => Number(s.order_no)), n])
+    const missing = []
+    for (let i = 1; i <= Math.max(...used); i++) if (!used.has(i)) missing.push(i)
+
+    return missing.length
+        ? `Order ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} missing. Use order ${missing[0]} first, or fill the gap before using ${n}.`
+        : ''
+}
+
+// -------------------
+// ORDER CHECKER (list)
+// -------------------
+const missingOrders = computed(() => {
+    const used = new Set(signatories.value.map(s => Number(s.order_no)))
+    const missing = []
+    for (let i = 1; i <= Math.max(0, ...used); i++) if (!used.has(i)) missing.push(i)
+    return missing
+})
+
+const duplicateOrders = computed(() => {
+    const seen = new Set(), dup = new Set()
+    signatories.value.forEach(s => seen.has(s.order_no) ? dup.add(s.order_no) : seen.add(s.order_no))
+    return [...dup]
+})
+
+const hasOrderProblem = computed(() => missingOrders.value.length > 0 || duplicateOrders.value.length > 0)
+
+// -------------------
+// REORDER (Admin only; only while "Edit Order" is on, saved with the Save Order button)
+// -------------------
+const isReordering = ref(false)
+const isSavingOrder = ref(false)
+const orderSaveError = ref('')
+const draftList = ref([])
+const dragIndex = ref(null)
+const overIndex = ref(null)
+
+// rows shown in the table: the draft while reordering, otherwise the saved list
+const displayList = computed(() => isReordering.value ? draftList.value : signatories.value)
+
+// table columns: order, signatory, employees (+ drag handle while reordering, + actions when allowed)
+const columnCount = computed(() => 3 + (canEdit.value ? 1 : 0) + (isReordering.value ? 1 : 0))
+
+// true when the draft differs from what is saved (or the saved numbers need renumbering)
+const hasOrderChanges = computed(() =>
+    draftList.value.some((s, i) =>
+        signatories.value[i]?.id !== s.id || Number(signatories.value[i]?.order_no) !== i + 1
+    )
+)
+
+const startReorder = () => {
+    if (!isAdmin.value) return
+    draftList.value = signatories.value.map(s => ({ ...s }))
+    orderSaveError.value = ''
+    isReordering.value = true
+}
+
+const cancelReorder = () => {
+    isReordering.value = false
+    draftList.value = []
+    orderSaveError.value = ''
+    onDragEnd()
+}
+
+const saveOrder = async () => {
+    if (isSavingOrder.value || !isAdmin.value) return
+
+    try {
+        isSavingOrder.value = true
+        orderSaveError.value = ''
+
+        const res = await axios.post('/api/signatories/reorder', {
+            company_location_id: selectedLocation.value,
+            ids: draftList.value.map(s => s.id)
+        })
+
+        signatories.value = res.data
+        isReordering.value = false
+        draftList.value = []
+    } catch (err) {
+        orderSaveError.value = err.response?.status === 403
+            ? (err.response.data.message || 'You are not allowed to change the order.')
+            : (err.response?.data?.errors?.ids?.[0] || 'Failed to save the order. Please try again.')
+        console.error(err)
+    } finally {
+        isSavingOrder.value = false
+    }
+}
+
+// "Fix order" banner: renumber 1..n right away, keeping the current sequence
+const fixOrder = async () => {
+    if (!isAdmin.value) return
+
+    try {
+        const res = await axios.post('/api/signatories/reorder', {
+            company_location_id: selectedLocation.value,
+            ids: signatories.value.map(s => s.id)
+        })
+        signatories.value = res.data
+    } catch (err) {
+        console.error(err)
+        await fetchData()
+    }
+}
+
+const onDragStart = (i, e) => {
+    if (!isReordering.value) return
+    dragIndex.value = i
+    e.dataTransfer.effectAllowed = 'move'
+}
+const onDragOver = (i) => { if (isReordering.value) overIndex.value = i }
+const onDragEnd = () => { dragIndex.value = null; overIndex.value = null }
+
+const onDrop = (i) => {
+    if (!isReordering.value || dragIndex.value === null || dragIndex.value === i) return onDragEnd()
+
+    const list = [...draftList.value]
+    const [moved] = list.splice(dragIndex.value, 1)
+    list.splice(i, 0, moved)
+
+    draftList.value = list.map((s, idx) => ({ ...s, order_no: idx + 1 }))
+    onDragEnd()
+}
+
+// Modal states
+const showModal = ref(false);
+const isEdit = ref(false);
+const newEmployeeIds = ref([]);
+const originalEmployeeIds = ref([]) // employees the signatory already had when the modal was opened
+const permissionError = ref('')
+const modalSignatory = reactive({
     id: null,
-    name: '',
-    order: 1,
-    assigned: [],
-    defaultEmployee: null
+    signatory_name: "",
+    order_no: 1,
+    employee_ids: [],
+    default_employee_id: null
+});
+const errors = reactive({ signatory_name: "", order_no: "", employee_ids: "", default_employee_id: "" });
+
+// Super User editing: only "add employees" is allowed (name, order, default and removals are locked)
+const limitedEdit = computed(() => isEdit.value && !isAdmin.value)
+const canRemoveEmployee = (id) => isAdmin.value || !originalEmployeeIds.value.includes(id)
+
+const clearErrors = () => {
+    Object.assign(errors, { signatory_name: "", order_no: "", employee_ids: "", default_employee_id: "" })
+    permissionError.value = ''
+}
+
+// -------------------
+// REAL-TIME VALIDATION
+// -------------------
+watch(() => modalSignatory.signatory_name, (val) => {
+    const name = (val || '').trim()
+    errors.signatory_name = !name
+        ? ''
+        : (signatoryNameExists(name, modalSignatory.id) ? 'This signatory name already exists.' : '')
+})
+
+watch(() => modalSignatory.order_no, (val) => {
+    errors.order_no = getOrderError(val, modalSignatory.id)
+})
+
+// -------------------
+// CAN-SAVE (drives the Save button's disabled state in real time)
+// -------------------
+const canSave = computed(() => {
+    if (isSaving.value) return false
+
+    const name = (modalSignatory.signatory_name || '').trim()
+
+    return !!name
+        && modalSignatory.employee_ids.length > 0
+        && !!modalSignatory.default_employee_id
+        && !errors.signatory_name
+        && !errors.order_no
+})
+
+// -------------------
+// EMPLOYEES IN MODAL
+// -------------------
+// employees not yet assigned -> "Add More Employees" dropdown
+const availableEmployees = computed(() =>
+    employees.value.filter(e => !modalSignatory.employee_ids.includes(e.id))
+)
+
+// add every employee picked in the dropdown at the same time
+const addEmployees = () => {
+    newEmployeeIds.value.forEach(id => {
+        if (!modalSignatory.employee_ids.includes(id)) modalSignatory.employee_ids.push(id)
     })
 
-    const openAddModal = () => {
-    isEdit.value = false
-    modalItem.id = null
-    modalItem.name = ''
-    modalItem.order = signatories.value.length + 1
-    modalItem.assigned = []
-    modalItem.defaultEmployee = null
-    showModal.value = true
+    if (!modalSignatory.default_employee_id) modalSignatory.default_employee_id = modalSignatory.employee_ids[0] ?? null // first one = default
+    errors.employee_ids = ''
+    errors.default_employee_id = ''
+    newEmployeeIds.value = []
+}
+
+const removeEmployee = (id) => {
+    if (!canRemoveEmployee(id)) return
+
+    modalSignatory.employee_ids = modalSignatory.employee_ids.filter(x => x !== id)
+    if (modalSignatory.default_employee_id === id) {
+        modalSignatory.default_employee_id = modalSignatory.employee_ids[0] ?? null
+    }
+}
+
+// -------------------
+// MODAL ACTIONS
+// -------------------
+const openAddModal = () => {
+    if (!isAdmin.value) return
+
+    isEdit.value = false;
+    Object.assign(modalSignatory, {
+        id: null,
+        signatory_name: "",
+        order_no: signatories.value.length + 1,
+        employee_ids: [],
+        default_employee_id: null
+    });
+    originalEmployeeIds.value = [];
+    newEmployeeIds.value = [];
+    clearErrors();
+    showModal.value = true;
+};
+
+const openEditModal = (item) => {
+    if (!canEdit.value) return
+
+    isEdit.value = true;
+    Object.assign(modalSignatory, {
+        id: item.id,
+        signatory_name: item.signatory_name,
+        order_no: item.order_no,
+        employee_ids: assignedIds(item),
+        default_employee_id: defaultId(item)
+    });
+    originalEmployeeIds.value = assignedIds(item);
+    newEmployeeIds.value = [];
+    clearErrors();
+    showModal.value = true;
+};
+
+// -------------------
+// SAVE
+// -------------------
+const saveSignatory = async () => {
+    if (isSaving.value) return
+    if (!isEdit.value && !isAdmin.value) return // only an Admin can add a signatory
+    if (isEdit.value && !canEdit.value) return
+
+    clearErrors()
+
+    const signatory_name = (modalSignatory.signatory_name || '').trim()
+
+    if (!signatory_name) {
+        errors.signatory_name = "Signatory name is required."
+        return
     }
 
-    const openEditModal = (item) => {
-    isEdit.value = true
-    modalItem.id = item.id
-    modalItem.name = item.name
-    modalItem.order = item.order
-    modalItem.assigned = [...item.assigned]
-    modalItem.defaultEmployee = item.defaultEmployee
-    showModal.value = true
+    if (!modalSignatory.employee_ids.length) {
+        errors.employee_ids = "Assign at least one employee."
+        return
     }
 
-    const saveSignatory = () => {
-    if(isEdit.value){
-        const idx = signatories.value.findIndex(s => s.id === modalItem.id)
-        signatories.value[idx] = { ...modalItem }
-    } else {
-        modalItem.id = Date.now()
-        signatories.value.push({ ...modalItem })
-    }
-    showModal.value = false
+    if (!modalSignatory.default_employee_id) {
+        errors.default_employee_id = "Select a default employee."
+        return
     }
 
-    const newEmployeeName = ref('')
-
-    // Add new employee function
-    const addNewEmployee = () => {
-    const name = newEmployeeName.value.trim()
-    if(!name) return
-    const newEmp = { id: Date.now(), name }
-    employees.push(newEmp)               // add to master list
-    modalItem.assigned.push(newEmp.id)   // assign automatically
-    modalItem.defaultEmployee = newEmp.id // set as default
-    newEmployeeName.value = ''           // clear input
+    if (signatoryNameExists(signatory_name, modalSignatory.id)) {
+        errors.signatory_name = "This signatory name already exists."
     }
 
-    // Remove employee function
-    const removeEmployee = (id) => {
-    // Remove from master list
-    const idx = employees.findIndex(e => e.id === id)
-    if(idx !== -1) employees.splice(idx, 1)
+    errors.order_no = getOrderError(modalSignatory.order_no, modalSignatory.id)
 
-    // Remove from assigned list if exists
-    const assignedIdx = modalItem.assigned.indexOf(id)
-    if(assignedIdx !== -1) modalItem.assigned.splice(assignedIdx, 1)
+    if (errors.signatory_name || errors.order_no) return
 
-    // Clear default if it was this employee
-    if(modalItem.defaultEmployee === id) modalItem.defaultEmployee = null
+    const payload = {
+        signatory_name,
+        order_no: Number(modalSignatory.order_no),
+        employee_ids: modalSignatory.employee_ids,
+        default_employee_id: modalSignatory.default_employee_id
     }
+
+    try {
+        isSaving.value = true
+
+        if (isEdit.value) {
+            await axios.put(`/api/signatories/${modalSignatory.id}`, payload)
+        } else {
+            await axios.post("/api/signatories", {
+                ...payload,
+                company_id: selectedCompany.value,
+                company_location_id: selectedLocation.value
+            })
+        }
+
+        await fetchData()
+        showModal.value = false
+    } catch (err) {
+        if (err.response?.status === 422) {
+            const backendErrors = err.response.data.errors || {}
+
+            Object.keys(backendErrors).forEach(key => {
+                if (key in errors) errors[key] = backendErrors[key][0] // first message only
+            })
+
+            // Server says duplicate but local list was stale -> refresh
+            if (!Object.keys(backendErrors).length) await fetchData()
+        } else if (err.response?.status === 403) {
+            permissionError.value = err.response.data.message || 'You are not allowed to do this.'
+        } else {
+            console.error(err)
+        }
+    } finally {
+        isSaving.value = false
+    }
+}
+
+// -------------------
+// DELETE (Admin only)
+// -------------------
+const deleteSignatory = async (item) => {
+    if (isSaving.value || !isAdmin.value) return
+    if (!confirm(`Delete "${item.signatory_name}"?`)) return
+
+    try {
+        isSaving.value = true
+        await axios.delete(`/api/signatories/${item.id}`)
+        await fetchData()
+    } catch (err) {
+        if (err.response?.status === 403) {
+            alert(err.response.data.message || 'You are not allowed to delete signatories.')
+        } else {
+            console.error(err)
+        }
+    } finally {
+        isSaving.value = false
+    }
+}
 </script>
 
 <template>
     <navigation>
-        <section class="py-8 fade-up">
-            <div class="max-w-6xl mx-auto bg-white rounded-2xl shadow-xl border">
+        <section class="items-center justify-center py-8 fade-up">
+            <div class="bg-white border border-white/20 rounded-2xl shadow-xl max-w-6xl mx-auto">
 
-                <!-- Company / Location selectors -->
+                <!-- Company / Location -->
                 <div class="px-6 pt-6 pb-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                    <label class="text-xs font-medium text-gray-500">Company</label>
-                    <select class="mt-1 w-full border rounded-lg px-3 py-2 text-sm"
-                            v-model="selectedCompany"
-                            @change="selectedLocation = locations[selectedCompany][0]">
-                        <option v-for="comp in companies" :key="comp">{{ comp }}</option>
-                    </select>
+                        <label class="text-xs font-medium text-gray-500">Company</label>
+                        <div class="mt-1">
+                            <searchselect
+                                v-model="selectedCompany"
+                                :options="companies"
+                                label-key="company_name"
+                                placeholder="Search or select company"
+                                empty-text="No company found."
+                                :disabled="isReordering"
+                            />
+                        </div>
                     </div>
+
                     <div>
-                    <label class="text-xs font-medium text-gray-500">Location</label>
-                    <select class="mt-1 w-full border rounded-lg px-3 py-2 text-sm" v-model="selectedLocation">
-                        <option v-for="loc in locations[selectedCompany]" :key="loc">{{ loc }}</option>
-                    </select>
+                        <label class="text-xs font-medium text-gray-500">Location</label>
+                        <div class="mt-1">
+                            <searchselect
+                                v-model="selectedLocation"
+                                :options="locations"
+                                label-key="location"
+                                placeholder="Search or select location"
+                                empty-text="No location found."
+                                :disabled="!selectedCompany || isReordering"
+                            />
+                        </div>
                     </div>
                 </div>
 
                 <!-- Header -->
-                <div class="px-6 py-4 flex items-center justify-between border-b">
-                    <div>
-                    <h2 class="text-2xl font-bold text-gray-700">Signatories</h2>
-                    <p class="text-sm text-gray-500">
-                        Define approval labels, order, and assign employees for {{ selectedCompany }} / {{ selectedLocation }}
-                    </p>
+                <div class="px-6 py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-t">
+                    <div class="flex flex-col gap-1">
+                        <h2 class="text-2xl font-bold text-gray-600">Signatories</h2>
+                        <p v-if="!isReady" class="text-sm text-gray-500">
+                            Select a company and location to manage signatories
+                        </p>
                     </div>
-                    <button @click="openAddModal"
-                    class="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm
-                            rounded-lg shadow hover:bg-blue-700 transition">
-                    <PlusIcon class="w-4 h-4"/>
-                    Add Signatory
-                    </button>
+
+                    <!-- Admin only: Edit Order / Add Signatory -->
+                    <div v-if="isReady && isAdmin" class="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+                        <template v-if="!isReordering">
+                            <button
+                                @click="startReorder"
+                                :disabled="signatories.length < 2"
+                                class="w-full sm:w-auto inline-flex items-center justify-center gap-2
+                                       px-4 py-2 bg-white text-gray-700 text-sm font-medium border
+                                       rounded-lg shadow-sm hover:bg-gray-50 transition
+                                       disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                                <ArrowsUpDownIcon class="w-4 h-4" />
+                                Edit Order
+                            </button>
+
+                            <button
+                                @click="openAddModal"
+                                class="w-full sm:w-auto inline-flex items-center justify-center gap-2
+                                       px-4 py-2 bg-blue-600 text-white text-sm font-medium
+                                       rounded-lg shadow hover:bg-blue-700 transition"
+                            >
+                                <PlusIcon class="w-4 h-4" />
+                                Add Signatory
+                            </button>
+                        </template>
+
+                        <template v-else>
+                            <button
+                                @click="cancelReorder"
+                                :disabled="isSavingOrder"
+                                class="w-full sm:w-auto px-4 py-2 text-sm bg-gray-100 rounded-lg"
+                            >
+                                Cancel
+                            </button>
+
+                            <button
+                                @click="saveOrder"
+                                :disabled="isSavingOrder || !hasOrderChanges"
+                                class="w-full sm:w-auto px-4 py-2 text-sm font-medium bg-green-600 text-white rounded-lg shadow
+                                       hover:bg-green-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                                {{ isSavingOrder ? 'Saving...' : 'Save Order' }}
+                            </button>
+                        </template>
+                    </div>
                 </div>
 
-                <!-- Table -->
-                <div class="overflow-x-auto border-t border-b">
-                    <table class="min-w-full text-sm">
-                        <thead class="bg-gray-100 text-xs uppercase text-gray-500">
-                            <tr>
-                            <th class="px-6 py-3 text-left w-16">Order</th>
-                            <th class="px-6 py-3 text-left">Signatory Name</th>
-                            <th class="px-6 py-3 text-left">Employees Assigned</th>
-                            <th class="px-6 py-3 w-16 text-center">
-                                <Bars3Icon class="w-4 h-4 mx-auto"/>
-                            </th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y">
-                            <tr v-for="item in signatories" :key="item.id" class="hover:bg-gray-50">
-                            <td class="px-6 py-3 font-medium text-gray-700">{{ item.order }}</td>
-                            <td class="px-6 py-3 font-medium text-gray-700">{{ item.name }}</td>
-                            <td class="px-6 py-3">
-                                <span v-for="eid in item.assigned" :key="eid"
-                                    class="inline-block px-2 py-1 mr-1 text-xs rounded-full"
-                                    :class="eid === item.defaultEmployee ? 'bg-yellow-200 font-semibold' : 'bg-gray-200'">
-                                {{ employees.find(e => e.id === eid)?.name }}
-                                </span>
-                            </td>
-                            <td class="px-6 py-3 text-center">
-                                <button @click="openEditModal(item)"
-                                class="p-2 rounded-md text-blue-600 hover:bg-blue-50">
-                                <PencilSquareIcon class="w-4 h-4"/>
-                                </button>
-                            </td>
-                            </tr>
-                        </tbody>
-                    </table>
+                <!-- Nothing selected yet -->
+                <div v-if="!isReady" class="border-t py-16 text-center text-sm text-gray-400">
+                    Choose a company and a location above to view or create its signatories.
                 </div>
 
-                <div class="py-4 px-4">
-                    <div class="text-xs text-gray-500 text-right mb-1">*This configuration will be used as the default for new documents created under this location</div>
-                    <div class="flex justify-end ">
-                        <button 
-                        class="inline-flex items-center gap-2 px-4 py-2 bg-green-600 text-white text-sm
-                                rounded-lg shadow hover:bg-green-700 transition">
-                        <Cog6ToothIcon class="w-4 h-4"/>
-                        Save Configuration
+                <template v-else>
+                    <!-- Order checker (Admin only) -->
+                    <div
+                        v-if="isAdmin && hasOrderProblem && !isReordering"
+                        class="mx-6 mb-4 flex items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+                    >
+                        <ExclamationTriangleIcon class="w-5 h-5 shrink-0 mt-0.5" />
+                        <div class="flex-1">
+                            <p v-if="missingOrders.length">Missing order number: <b>{{ missingOrders.join(', ') }}</b></p>
+                            <p v-if="duplicateOrders.length">Duplicate order number: <b>{{ duplicateOrders.join(', ') }}</b></p>
+                        </div>
+                        <button
+                            @click="fixOrder"
+                            class="px-3 py-1 text-xs bg-amber-600 text-white rounded-md hover:bg-amber-700"
+                        >
+                            Fix order
                         </button>
                     </div>
-                </div>
+
+                    <!-- Reorder hint -->
+                    <div
+                        v-if="isReordering"
+                        class="mx-6 mb-4 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800"
+                    >
+                        Drag the rows to change the order, then click <b>Save Order</b>.
+                        <span v-if="orderSaveError" class="block mt-1 text-red-600">{{ orderSaveError }}</span>
+                    </div>
+
+                    <!-- Table -->
+                    <div class="overflow-visible border-t">
+                        <table class="min-w-full text-sm text-left">
+                            <thead class="bg-gray-100 sticky top-0 z-10">
+                                <tr class="text-gray-600 uppercase text-xs tracking-wide">
+                                    <th v-if="isReordering" class="px-3 py-3 w-1"></th>
+                                    <th class="px-6 py-3 w-1">Order</th>
+                                    <th class="px-6 py-3">Signatory</th>
+                                    <th class="px-6 py-3">Employees</th>
+                                    <th v-if="canEdit" class="px-6 py-3 w-1">
+                                        <div class="flex justify-center">
+                                            <Bars3Icon class="size-4" />
+                                        </div>
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y">
+                                <tr
+                                    v-for="(item, i) in displayList"
+                                    :key="item.id"
+                                    :draggable="isReordering"
+                                    @dragstart="onDragStart(i, $event)"
+                                    @dragover.prevent="onDragOver(i)"
+                                    @drop.prevent="onDrop(i)"
+                                    @dragend="onDragEnd"
+                                    class="transition"
+                                    :class="[
+                                        isReordering ? 'cursor-grab active:cursor-grabbing' : '',
+                                        dragIndex === i ? 'opacity-40' : '',
+                                        overIndex === i && dragIndex !== i ? 'bg-blue-50' : ''
+                                    ]"
+                                >
+                                    <td v-if="isReordering" class="px-3 py-2 text-gray-400" title="Drag to reorder">
+                                        <Bars3Icon class="w-4 h-4 mx-auto" />
+                                    </td>
+                                    <td class="px-6 py-2 font-medium text-gray-800">{{ item.order_no }}</td>
+                                    <td class="px-6 py-2 font-medium text-gray-800">{{ item.signatory_name }}</td>
+
+                                    <!-- Employees: inline searchable dropdown, preview of the PR dropdown -->
+                                    <td class="px-6 py-2">
+                                        <div v-if="item.employees.length" class="flex items-center gap-2">
+                                            <div data-emp-dropdown @keydown.esc="closeDropdown">
+                                                <button
+                                                    type="button"
+                                                    @click="toggleDropdown(item, $event)"
+                                                    :disabled="isReordering"
+                                                    title="Preview of the dropdown shown when creating a PR"
+                                                    class="group inline-flex items-center gap-2 min-w-[13rem] max-w-[18rem]
+                                                           pl-2 pr-2 py-1.5 rounded-lg text-sm font-medium text-gray-700
+                                                           hover:bg-gray-100 transition
+                                                           disabled:cursor-default disabled:hover:bg-transparent"
+                                                    :class="openDropdownId === item.id ? 'bg-gray-100' : ''"
+                                                >
+                                                    <span class="truncate">{{ employeeLabel(shownEmployee(item)) }}</span>
+                                                    <ChevronDownIcon
+                                                        v-if="!isReordering"
+                                                        class="w-4 h-4 ml-auto shrink-0 text-gray-400 group-hover:text-gray-600 transition-transform"
+                                                        :class="openDropdownId === item.id ? 'rotate-180' : ''"
+                                                    />
+                                                </button>
+                                            </div>
+
+                                            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium
+                                                         bg-gray-100 text-gray-500 whitespace-nowrap">
+                                                {{ item.employees.length }} option{{ item.employees.length > 1 ? 's' : '' }}
+                                            </span>
+                                        </div>
+                                        <span v-else class="text-gray-400">—</span>
+                                    </td>
+
+                                    <!-- Actions: Admin = edit + delete, Super User = edit (add employees only) -->
+                                    <td v-if="canEdit" class="px-6 py-2 text-right">
+                                        <div v-if="!isReordering" class="inline-flex items-center gap-1">
+                                            <button
+                                                @click="openEditModal(item)"
+                                                class="inline-flex items-center justify-center p-2 rounded-md text-blue-600 hover:bg-blue-50"
+                                                :title="isAdmin ? 'Edit' : 'Add employees'"
+                                            >
+                                                <PencilSquareIcon class="w-4 h-4" />
+                                            </button>
+
+                                            <button
+                                                v-if="isAdmin"
+                                                @click="deleteSignatory(item)"
+                                                :disabled="isSaving"
+                                                class="inline-flex items-center justify-center p-2 rounded-md text-red-600 hover:bg-red-50
+                                                       disabled:opacity-50 disabled:cursor-not-allowed"
+                                                title="Delete"
+                                            >
+                                                <TrashIcon class="w-4 h-4" />
+                                            </button>
+                                        </div>
+                                    </td>
+                                </tr>
+
+                                <tr v-if="!loading && displayList.length === 0">
+                                    <td :colspan="columnCount" class="py-10 text-center text-gray-500">
+                                        No signatories found.
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                </template>
             </div>
         </section>
-    </navigation>
 
-    <!-- Modal -->
-    <modal v-model="showModal">
-        <template #title>{{ isEdit ? 'Edit Signatory' : 'Add Signatory' }}</template>
-        <template #close-icon>
-            <XMarkIcon class="w-5 h-5 cursor-pointer" @click="showModal=false"/>
-        </template>
+        <!-- Add / Edit Modal (teleported to <body> so the navbar can't overlap it) -->
+        <Teleport to="body">
+        <modal v-model="showModal">
+            <template #title>
+                {{ !isEdit ? 'Add Signatory' : (limitedEdit ? 'Add Employees' : 'Edit Signatory') }}
+            </template>
 
-        <div class="space-y-4">
-            <!-- Signatory Name -->
-            <div>
-            <label class="text-sm font-medium text-gray-600">Signatory Name</label>
-            <input v-model="modalItem.name" placeholder="e.g. Prepared By"
-                    class="mt-1 w-full border rounded-lg px-3 py-2 text-sm"/>
-            </div>
+            <template #close-icon>
+                <XMarkIcon class="w-5 h-5" />
+            </template>
 
-            <!-- Order -->
-            <div>
-            <label class="text-sm font-medium text-gray-600">Order / Default Position</label>
-            <input type="number" min="1" v-model="modalItem.order"
-                    class="mt-1 w-24 border rounded-lg px-3 py-2 text-sm"/>
-            <p class="text-xs text-gray-400 mt-1">
-                Determines default order when used in a form (1 = first, 2 = second, etc.)
-            </p>
-            </div>
-
-            <!-- Employees -->
-            <div>
-                <label class="text-sm font-medium text-gray-600">Assign Employees</label>
-
-                <!-- Employee List -->
-                <div class="space-y-1 mt-1">
-                    <div v-for="emp in employees" :key="emp.id" class="flex items-center gap-2">
-                    <!-- Assign checkbox -->
-                    <input type="checkbox" :value="emp.id" v-model="modalItem.assigned"/>
-                    <span>{{ emp.name }}</span>
-
-                    <!-- Default radio -->
-                    <input type="radio" name="defaultEmployee"
-                            :value="emp.id" v-model="modalItem.defaultEmployee"
-                            :disabled="!modalItem.assigned.includes(emp.id)"
-                            class="ml-auto"/>
-                    <span class="text-xs text-gray-500">Default</span>
-
-                    <!-- Remove employee button -->
-                    <button v-if="!modalItem.assigned.includes(emp.id)" 
-                            @click="removeEmployee(emp.id)" 
-                            class="ml-2 text-red-500 hover:text-red-700 text-xs">
-                        Remove
-                    </button>
-                    </div>
-                </div>
-
-                <!-- Add new employee inline -->
-                <div class="mt-2 flex gap-2">
-                    <select v-model="newEmployeeName"
-                        placeholder="Add new employee"
-                        class="flex-1 border rounded-lg px-3 py-2 text-sm">
-                        <option value="" disabled="">Add More Employees</option>
-                        <option value="">Glenn Paul Toledo</option>
-                        <option value="">Beverly Esparilla</option>
-                    </select>
-                    <button @click="addNewEmployee"
-                            class="px-3 py-2 bg-green-600 text-white rounded-lg text-sm">
-                    Add
-                    </button>
-                </div>
-
-                <p class="text-xs text-gray-400 mt-1">
-                    Only one employee can be default for this role
+            <div class="flex flex-col gap-4">
+                <!-- Super User: only adding employees is allowed -->
+                <p
+                    v-if="limitedEdit"
+                    class="rounded-lg bg-blue-50 border border-blue-200 px-3 py-2 text-xs text-blue-800"
+                >
+                    You can only add employees to this signatory.
                 </p>
-            </div>
-        </div>
 
-        <template #footer>
-            <div class="flex justify-between w-full">
-            <button v-if="isEdit" class="text-sm text-red-600 hover:underline">Delete</button>
-            <div class="ml-auto flex gap-2">
-                <button @click="showModal=false" class="px-4 py-2 text-sm bg-gray-100 rounded-lg">Cancel</button>
-                <button @click="saveSignatory" class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg">{{ isEdit ? 'Update' : 'Add' }}</button>
+                <div>
+                    <label class="text-sm font-medium">Signatory Name <span class="text-red-500">*</span></label>
+                    <input
+                        v-model="modalSignatory.signatory_name"
+                        :disabled="limitedEdit"
+                        :class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed', errors.signatory_name ? 'input-error' : '']"
+                        placeholder="e.g. Prepared By"
+                    />
+                    <span v-if="errors.signatory_name" class="text-red-500 text-xs">
+                        {{ errors.signatory_name }}
+                    </span>
+                </div>
+
+                <div>
+                    <label class="text-sm font-medium">Order / Default Position <span class="text-red-500">*</span></label>
+                    <input
+                        type="number"
+                        min="1"
+                        v-model.number="modalSignatory.order_no"
+                        :disabled="limitedEdit"
+                        :class="['mt-1 w-24 block border rounded-lg px-3 py-2 text-sm disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed', errors.order_no ? 'input-error' : '']"
+                    />
+                    <span v-if="errors.order_no" class="text-red-500 text-xs">
+                        {{ errors.order_no }}
+                    </span>
+                </div>
+
+                <div>
+                    <label class="text-sm font-medium">Employees <span class="text-red-500">*</span> <span v-if="modalSignatory.employee_ids.length" class="text-xs text-gray-400 font-normal">({{ modalSignatory.employee_ids.length }} assigned)</span></label>
+
+                    <div class="mt-1 flex flex-col gap-1 max-h-60 overflow-y-auto pr-1">
+                        <div
+                            v-for="id in modalSignatory.employee_ids"
+                            :key="id"
+                            class="flex items-center gap-2 px-3 py-2 border rounded-lg text-sm"
+                        >
+                            <span>{{ employeeName(id) }}</span>
+
+                            <label
+                                class="ml-auto flex items-center gap-1 text-xs text-gray-500"
+                                :class="limitedEdit ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'"
+                            >
+                                <input
+                                    type="radio"
+                                    name="default_employee"
+                                    :value="id"
+                                    :disabled="limitedEdit"
+                                    v-model="modalSignatory.default_employee_id"
+                                />
+                                Default
+                            </label>
+
+                            <button
+                                v-if="canRemoveEmployee(id)"
+                                @click="removeEmployee(id)"
+                                class="ml-2 text-red-500 hover:text-red-700"
+                                title="Remove"
+                            >
+                                <XMarkIcon class="w-4 h-4" />
+                            </button>
+                        </div>
+
+                        <p v-if="!modalSignatory.employee_ids.length" class="text-xs text-gray-400">
+                            No employees assigned yet.
+                        </p>
+                    </div>
+
+                    <div class="mt-2 flex gap-2 items-start">
+                        <div class="flex-1">
+                            <searchselect
+                                v-model="newEmployeeIds"
+                                :options="availableEmployees"
+                                label-key="employee_name"
+                                multiple
+                                placeholder="Search or select employees"
+                                empty-text="No employee found."
+                            />
+                        </div>
+                        <button
+                            @click="addEmployees"
+                            :disabled="!newEmployeeIds.length"
+                            class="px-3 py-2 bg-green-600 text-white rounded-lg text-sm whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            Add{{ newEmployeeIds.length ? ` (${newEmployeeIds.length})` : '' }}
+                        </button>
+                    </div>
+
+                    <span v-if="errors.employee_ids" class="text-red-500 text-xs block">{{ errors.employee_ids }}</span>
+                    <span v-else-if="errors.default_employee_id" class="text-red-500 text-xs block">{{ errors.default_employee_id }}</span>
+                </div>
+
+                <span v-if="permissionError" class="text-red-500 text-xs block">{{ permissionError }}</span>
             </div>
+
+            <template #footer>
+                <div class="flex justify-end gap-2 w-full">
+                    <button
+                        @click="showModal = false"
+                        class="px-4 py-2 text-sm bg-gray-100 rounded-lg"
+                        :disabled="isSaving"
+                    >
+                        Cancel
+                    </button>
+
+                    <button
+                        @click="saveSignatory"
+                        class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+                        :disabled="isSaving || !canSave"
+                    >
+                        {{ isSaving ? 'Saving...' : 'Save' }}
+                    </button>
+                </div>
+            </template>
+        </modal>
+        </Teleport>
+
+        <!-- Employee dropdown panel (teleported + fixed so it always opens below and is never clipped) -->
+        <Teleport to="body">
+            <div
+                v-if="openItem"
+                data-emp-dropdown
+                @keydown.esc="closeDropdown"
+                class="fixed z-50 w-72 rounded-xl bg-white shadow-xl ring-1 ring-black/5 overflow-hidden"
+                :style="{ top: dropdownPos.top + 'px', left: dropdownPos.left + 'px' }"
+            >
+                <div class="relative border-b border-gray-100">
+                    <MagnifyingGlassIcon class="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                        v-focus
+                        v-model="dropdownSearch"
+                        type="text"
+                        placeholder="Search employee"
+                        class="w-full pl-9 pr-3 py-2.5 text-sm bg-transparent border-0 outline-none ring-0
+                               focus:ring-0 focus:outline-none shadow-none placeholder-gray-400"
+                    />
+                </div>
+
+                <ul class="overflow-y-auto p-1" :style="{ maxHeight: dropdownPos.maxHeight + 'px' }">
+                    <li v-for="emp in filteredOptions(openItem)" :key="emp.id">
+                        <div
+                            class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left cursor-default select-none"
+                            :class="isDefault(emp) ? 'bg-blue-50 text-blue-700' : 'text-gray-700'"
+                        >
+                            <span class="truncate">{{ employeeLabel(emp) }}</span>
+                        </div>
+                    </li>
+
+                    <li v-if="!filteredOptions(openItem).length" class="px-3 py-4 text-center text-xs text-gray-400">
+                        No employee found.
+                    </li>
+                </ul>
             </div>
-        </template>
-    </modal>
+        </Teleport>
+    </navigation>
 </template>
