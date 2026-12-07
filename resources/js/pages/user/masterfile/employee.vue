@@ -77,7 +77,7 @@ const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 // CREDENTIALS (Admin only, shown when the checkbox is ticked)
 // -------------------
 const DEFAULT_PASSWORD = 'PRCENPRI'
-const roles = ['Admin', 'Super User', 'User']
+const roles = ['Admin', 'Power User', 'User']
 const currentUser = ref(null)
 const showPassword = ref(false)
 const hadCredential = ref(false)   // true when the employee being edited already has a login
