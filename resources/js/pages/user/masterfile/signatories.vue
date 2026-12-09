@@ -155,18 +155,18 @@ watch(selectedCompany, () => { selectedLocation.value = '' })
 watch(selectedLocation, fetchData)
 
 const employeeName = (id) => employees.value.find(e => e.id === id)?.employee_name ?? '—'
-const assignedIds = (item) => item.employees.map(e => e.id)
+const assignedIds = (signatory) => signatory.employees.map(e => e.id)
 const isDefault = (emp) => Number(emp.pivot.default) === 1
-const defaultEmployee = (item) => item.employees.find(isDefault)
-const defaultId = (item) => defaultEmployee(item)?.id ?? null
-const shownEmployee = (item) => defaultEmployee(item) ?? item.employees[0]
+const defaultEmployee = (signatory) => signatory.employees.find(isDefault)
+const defaultId = (signatory) => defaultEmployee(signatory)?.id ?? null
+const shownEmployee = (signatory) => defaultEmployee(signatory) ?? signatory.employees[0]
 const employeeLabel = (emp) => `${emp.employee_name}${isDefault(emp) ? ' (Default)' : ''}`
 
 // List display: one "Employees" column that previews the dropdown shown when a PR is created.
 // The default employee is preselected and the options are only the employees added to this signatory.
 // (Preview only - options can be searched but not selected.)
-const previewOptions = (item) =>
-    [...item.employees].sort((a, b) =>
+const previewOptions = (signatory) =>
+    [...signatory.employees].sort((a, b) =>
         Number(isDefault(b)) - Number(isDefault(a)) || a.employee_name.localeCompare(b.employee_name)
     )
 
@@ -181,9 +181,9 @@ const closeDropdown = () => {
     dropdownSearch.value = ''
 }
 
-const toggleDropdown = (item, e) => {
+const toggleDropdown = (signatory, e) => {
     if (isReordering.value) return
-    if (openDropdownId.value === item.id) return closeDropdown()
+    if (openDropdownId.value === signatory.id) return closeDropdown()
 
     // always open BELOW the trigger (fixed position, so the table can't clip it)
     const rect = e.currentTarget.getBoundingClientRect()
@@ -192,16 +192,16 @@ const toggleDropdown = (item, e) => {
     dropdownPos.maxHeight = Math.max(120, Math.min(224, window.innerHeight - rect.bottom - 80))
 
     dropdownSearch.value = ''
-    openDropdownId.value = item.id
+    openDropdownId.value = signatory.id
 }
 
-const openItem = computed(() =>
-    displayList.value.find(i => i.id === openDropdownId.value) ?? null
+const openSignatory = computed(() =>
+    displayList.value.find(s => s.id === openDropdownId.value) ?? null
 )
 
-const filteredOptions = (item) => {
+const filteredOptions = (signatory) => {
     const q = normalize(dropdownSearch.value)
-    return previewOptions(item).filter(emp => normalize(emp.employee_name).includes(q))
+    return previewOptions(signatory).filter(emp => normalize(emp.employee_name).includes(q))
 }
 
 const signatoryNameExists = (name, excludeId = null) =>
@@ -445,18 +445,18 @@ const openAddModal = () => {
     showModal.value = true;
 };
 
-const openEditModal = (item) => {
+const openEditModal = (signatory) => {
     if (!canEdit.value) return
 
     isEdit.value = true;
     Object.assign(modalSignatory, {
-        id: item.id,
-        signatory_name: item.signatory_name,
-        order_no: item.order_no,
-        employee_ids: assignedIds(item),
-        default_employee_id: defaultId(item)
+        id: signatory.id,
+        signatory_name: signatory.signatory_name,
+        order_no: signatory.order_no,
+        employee_ids: assignedIds(signatory),
+        default_employee_id: defaultId(signatory)
     });
-    originalEmployeeIds.value = assignedIds(item);
+    originalEmployeeIds.value = assignedIds(signatory);
     newEmployeeIds.value = [];
     clearErrors();
     showModal.value = true;
@@ -542,13 +542,13 @@ const saveSignatory = async () => {
 // -------------------
 // DELETE (Admin only)
 // -------------------
-const deleteSignatory = async (item) => {
+const deleteSignatory = async (signatory) => {
     if (isSaving.value || !isAdmin.value) return
-    if (!confirm(`Delete "${item.signatory_name}"?`)) return
+    if (!confirm(`Delete "${signatory.signatory_name}"?`)) return
 
     try {
         isSaving.value = true
-        await axios.delete(`/api/signatories/${item.id}`)
+        await axios.delete(`/api/signatories/${signatory.id}`)
         await fetchData()
     } catch (err) {
         if (err.response?.status === 403) {
@@ -721,8 +721,8 @@ const deleteSignatory = async (item) => {
                             </thead>
                             <tbody class="divide-y">
                                 <tr
-                                    v-for="(item, i) in displayList"
-                                    :key="item.id"
+                                    v-for="(signatory, i) in displayList"
+                                    :key="signatory.id"
                                     :draggable="isReordering"
                                     @dragstart="onDragStart(i, $event)"
                                     @dragover.prevent="onDragOver(i)"
@@ -738,36 +738,36 @@ const deleteSignatory = async (item) => {
                                     <td v-if="isReordering" class="px-3 py-2 text-gray-400" title="Drag to reorder">
                                         <Bars3Icon class="w-4 h-4 mx-auto" />
                                     </td>
-                                    <td class="px-6 py-2 font-medium text-gray-800">{{ item.order_no }}</td>
-                                    <td class="px-6 py-2 font-medium text-gray-800">{{ item.signatory_name }}</td>
+                                    <td class="px-6 py-2 font-medium text-gray-800">{{ signatory.order_no }}</td>
+                                    <td class="px-6 py-2 font-medium text-gray-800">{{ signatory.signatory_name }}</td>
 
                                     <!-- Employees: inline searchable dropdown, preview of the PR dropdown -->
                                     <td class="px-6 py-2">
-                                        <div v-if="item.employees.length" class="flex items-center gap-2">
+                                        <div v-if="signatory.employees.length" class="flex items-center gap-2">
                                             <div data-emp-dropdown @keydown.esc="closeDropdown">
                                                 <button
                                                     type="button"
-                                                    @click="toggleDropdown(item, $event)"
+                                                    @click="toggleDropdown(signatory, $event)"
                                                     :disabled="isReordering"
                                                     title="Preview of the dropdown shown when creating a PR"
                                                     class="group inline-flex items-center gap-2 min-w-[13rem] max-w-[18rem]
                                                            pl-2 pr-2 py-1.5 rounded-lg text-sm font-medium text-gray-700
                                                            hover:bg-gray-100 transition
                                                            disabled:cursor-default disabled:hover:bg-transparent"
-                                                    :class="openDropdownId === item.id ? 'bg-gray-100' : ''"
+                                                    :class="openDropdownId === signatory.id ? 'bg-gray-100' : ''"
                                                 >
-                                                    <span class="truncate">{{ employeeLabel(shownEmployee(item)) }}</span>
+                                                    <span class="truncate">{{ employeeLabel(shownEmployee(signatory)) }}</span>
                                                     <ChevronDownIcon
                                                         v-if="!isReordering"
                                                         class="w-4 h-4 ml-auto shrink-0 text-gray-400 group-hover:text-gray-600 transition-transform"
-                                                        :class="openDropdownId === item.id ? 'rotate-180' : ''"
+                                                        :class="openDropdownId === signatory.id ? 'rotate-180' : ''"
                                                     />
                                                 </button>
                                             </div>
 
                                             <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium
                                                          bg-gray-100 text-gray-500 whitespace-nowrap">
-                                                {{ item.employees.length }} option{{ item.employees.length > 1 ? 's' : '' }}
+                                                {{ signatory.employees.length }} option{{ signatory.employees.length > 1 ? 's' : '' }}
                                             </span>
                                         </div>
                                         <span v-else class="text-gray-400">—</span>
@@ -777,7 +777,7 @@ const deleteSignatory = async (item) => {
                                     <td v-if="canEdit" class="px-6 py-2 text-right">
                                         <div v-if="!isReordering" class="inline-flex items-center gap-1">
                                             <button
-                                                @click="openEditModal(item)"
+                                                @click="openEditModal(signatory)"
                                                 class="inline-flex items-center justify-center p-2 rounded-md text-blue-600 hover:bg-blue-50"
                                                 :title="isAdmin ? 'Edit' : 'Add employees'"
                                             >
@@ -786,7 +786,7 @@ const deleteSignatory = async (item) => {
 
                                             <button
                                                 v-if="isAdmin"
-                                                @click="deleteSignatory(item)"
+                                                @click="deleteSignatory(signatory)"
                                                 :disabled="isSaving"
                                                 class="inline-flex items-center justify-center p-2 rounded-md text-red-600 hover:bg-red-50
                                                        disabled:opacity-50 disabled:cursor-not-allowed"
@@ -950,7 +950,7 @@ const deleteSignatory = async (item) => {
         <!-- Employee dropdown panel (teleported + fixed so it always opens below and is never clipped) -->
         <Teleport to="body">
             <div
-                v-if="openItem"
+                v-if="openSignatory"
                 data-emp-dropdown
                 @keydown.esc="closeDropdown"
                 class="fixed z-50 w-72 rounded-xl bg-white shadow-xl ring-1 ring-black/5 overflow-hidden"
@@ -969,7 +969,7 @@ const deleteSignatory = async (item) => {
                 </div>
 
                 <ul class="overflow-y-auto p-1" :style="{ maxHeight: dropdownPos.maxHeight + 'px' }">
-                    <li v-for="emp in filteredOptions(openItem)" :key="emp.id">
+                    <li v-for="emp in filteredOptions(openSignatory)" :key="emp.id">
                         <div
                             class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left cursor-default select-none"
                             :class="isDefault(emp) ? 'bg-blue-50 text-blue-700' : 'text-gray-700'"
@@ -978,7 +978,7 @@ const deleteSignatory = async (item) => {
                         </div>
                     </li>
 
-                    <li v-if="!filteredOptions(openItem).length" class="px-3 py-4 text-center text-xs text-gray-400">
+                    <li v-if="!filteredOptions(openSignatory).length" class="px-3 py-4 text-center text-xs text-gray-400">
                         No employee found.
                     </li>
                 </ul>
