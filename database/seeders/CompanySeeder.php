@@ -18,16 +18,20 @@ class CompanySeeder extends Seeder
 
                 'locations' => [
                     [
+                        'location_code' => 'BCD',
                         'location' => 'Bacolod',
                         'address' => 'Bacolod City',
                         'telephone' => null,
                         'telefax' => null,
+                        'is_default' => 1,
                     ],
                     [
+                        'location_code' => 'BGO',
                         'location' => 'Bago',
                         'address' => 'Bago City',
                         'telephone' => null,
                         'telefax' => null,
+                        'is_default' => 1,
                     ],
                 ],
             ],
@@ -39,10 +43,12 @@ class CompanySeeder extends Seeder
 
                 'locations' => [
                     [
+                        'location_code' => null,
                         'location' => 'Bacolod',
                         'address' => 'Bacolod City',
                         'telephone' => null,
                         'telefax' => null,
+                        'is_default' => 0,
                     ],
                 ],
             ],
@@ -54,10 +60,12 @@ class CompanySeeder extends Seeder
 
                 'locations' => [
                     [
+                        'location_code' => null,
                         'location' => 'Main Office',
                         'address' => 'Bacolod City',
                         'telephone' => null,
                         'telefax' => null,
+                        'is_default' => 0,
                     ],
                 ],
             ],
@@ -79,12 +87,14 @@ class CompanySeeder extends Seeder
 
                 $company->companylocation()->updateOrCreate(
                     [
+                        'location_code' => $location['location_code'],
                         'location' => $location['location'],
                     ],
                     [
                         'address' => $location['address'],
                         'telephone' => $location['telephone'],
                         'telefax' => $location['telefax'],
+                        'is_default' => $location['is_default'],
                     ]
                 );
 

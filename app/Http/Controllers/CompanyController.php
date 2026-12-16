@@ -1,10 +1,13 @@
 <?php
 
 namespace App\Http\Controllers;
+
 use App\Models\Company;
 use App\Models\CompanyLocation;
-
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
 
 class CompanyController extends Controller
 {
@@ -21,7 +24,8 @@ class CompanyController extends Controller
                 $q->where('company_name', 'like', "%{$search}%")
                   ->orWhere('company_code', 'like', "%{$search}%")
                   ->orWhereHas('companylocation', function ($lq) use ($search) {
-                      $lq->where('location', 'like', "%{$search}%");
+                      $lq->where('location', 'like', "%{$search}%")
+                         ->orWhere('location_code', 'like', "%{$search}%");
                   });
             });
         }
@@ -34,23 +38,11 @@ class CompanyController extends Controller
         $data = $request->validate([
             'company_name' => 'required|string|unique:company,company_name',
             'company_code' => 'required|string|unique:company,company_code',
-            'company_logo' => 'nullable|image|max:2048'
-        ],[
-           'company_name.unique' => 'This company name already exists. Please enter a unique name.',
-           'company_code.unique' => 'This company code already exists. Please enter a unique code.',
-        ]);
+            'company_logo' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+        ], $this->companyMessages());
 
         if ($request->hasFile('company_logo')) {
-            $file = $request->file('company_logo');
-
-            $companyCode = strtolower($request->company_code);
-            $extension = $file->getClientOriginalExtension();
-            $filename = $companyCode . '_' . now()->format('Ymd') . '.' . $extension;
-
-            // Save in storage/app/public/logos
-            $file->storeAs('logos', $filename, 'public');
-
-            $data['company_logo'] = $filename; // Save only filename in DB
+            $data['company_logo'] = $this->storeLogo($request->file('company_logo'), $data['company_code']);
         }
 
         return Company::create($data);
@@ -60,53 +52,64 @@ class CompanyController extends Controller
     {
         $company = Company::findOrFail($id);
 
-        // Validate only if logo is uploaded
         $data = $request->validate([
-            'company_name' => 'required|string|unique:company,company_name',
-            'company_code' => 'required|string|unique:company,company_code',
+            // ignore() skips this company's own row in the unique check
+            'company_name' => ['required', 'string', Rule::unique('company', 'company_name')->ignore($company->id)],
+            'company_code' => ['required', 'string', Rule::unique('company', 'company_code')->ignore($company->id)],
             'company_logo' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
-        ],[
-           'company_code.unique' => 'This company code already exists. Please enter a unique code.',
-        ]);
+            'default_location_ids'   => 'nullable|array',
+            'default_location_ids.*' => 'integer',
+        ], $this->companyMessages());
 
-        // Check if a new logo file is uploaded
+        unset($data['company_logo'], $data['default_location_ids']);
+
+        $oldLogo = $company->company_logo;
+
         if ($request->hasFile('company_logo')) {
+            // New logo: companycode_date updated
+            $data['company_logo'] = $this->storeLogo($request->file('company_logo'), $data['company_code']);
 
-            // Delete old logo if exists
-            if ($company->company_logo) {
-                Storage::disk('public')->delete('logos/' . $company->company_logo);
+            if ($oldLogo && $oldLogo !== $data['company_logo']) {
+                Storage::disk('public')->delete('logos/' . $oldLogo);
             }
-
-            $file = $request->file('company_logo');
-            $companyCode = strtolower($request->company_code);
-            $extension = $file->getClientOriginalExtension();
-            $filename = $companyCode . '_' . now()->format('Ymd_His') . '.' . $extension;
-
-            // Store new file
-            $file->storeAs('logos', $filename, 'public');
-
-            $data['company_logo'] = $filename;
-        } else {
-            // If no file uploaded, remove company_logo from $data so it won't overwrite existing
-            unset($data['company_logo']);
+        } elseif (
+            $oldLogo
+            && $company->company_code !== $data['company_code']
+            && Storage::disk('public')->exists('logos/' . $oldLogo)
+        ) {
+            // Code changed only: rename the existing logo to match
+            $newName = $this->logoName($data['company_code'], pathinfo($oldLogo, PATHINFO_EXTENSION));
+            Storage::disk('public')->move('logos/' . $oldLogo, 'logos/' . $newName);
+            $data['company_logo'] = $newName;
         }
 
         $company->update($data);
 
+        // The flag lets "uncheck all" work, since an empty array is not sent
+        if ($request->boolean('sync_defaults')) {
+            $company->companylocation()->update(['is_default' => 0]);
+            $company->companylocation()
+                ->whereIn('id', $request->input('default_location_ids', []))
+                ->update(['is_default' => 1]);
+        }
+
         return response()->json([
             'success' => true,
-            'company' => $company
+            'company' => $company->load('companylocation'),
         ]);
     }
 
-    public function storeLocation(Request $request, Company $company)
+    public function storeLocation(Request $request)
     {
         $data = $request->validate([
             'company_id' => 'required|integer|exists:company,id',
-            'location' => 'required|string',
-            'address' => 'required|string',
-            'telephone' => 'nullable|string',
-            'telefax' => 'nullable|string',
+            'location'   => 'required|string',
+            'location_code' => ['required', 'string', Rule::unique('company_location', 'location_code')
+                ->where('company_id', $request->input('company_id'))],
+            'address'    => 'required|string',
+            'telephone'  => 'nullable|string',
+            'telefax'    => 'nullable|string',
+            'is_default' => 'sometimes|boolean',
         ]);
 
         return CompanyLocation::create($data);
@@ -117,14 +120,41 @@ class CompanyController extends Controller
         $location = CompanyLocation::findOrFail($id);
 
         $data = $request->validate([
-            'location' => 'required|string',
-            'address' => 'required|string',
-            'telephone' => 'nullable|string',
-            'telefax' => 'nullable|string',
+            'location'   => 'required|string',
+            'location_code' => ['required', 'string', Rule::unique('company_location', 'location_code')
+                ->where('company_id', $location->company_id)->ignore($location->id)],
+            'address'    => 'required|string',
+            'telephone'  => 'nullable|string',
+            'telefax'    => 'nullable|string',
+            'is_default' => 'sometimes|boolean',
         ]);
 
         $location->update($data);
 
         return $location;
+    }
+
+    // companycode_YYYYMMDD_HHMMSS.ext
+    private function logoName(string $code, string $extension): string
+    {
+        $code = preg_replace('/[^a-z0-9_-]+/', '-', strtolower($code));
+
+        return $code . '_' . now()->format('Ymd_His') . '.' . strtolower($extension);
+    }
+
+    private function storeLogo(UploadedFile $file, string $code): string
+    {
+        $filename = $this->logoName($code, $file->getClientOriginalExtension());
+        $file->storeAs('logos', $filename, 'public');
+
+        return $filename;
+    }
+
+    private function companyMessages(): array
+    {
+        return [
+            'company_name.unique' => 'This company name already exists. Please enter a unique name.',
+            'company_code.unique' => 'This company code already exists. Please enter a unique code.',
+        ];
     }
 }

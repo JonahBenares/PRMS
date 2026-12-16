@@ -11,10 +11,12 @@ class CompanyLocation extends Model
     protected $table = 'company_location';
     protected $fillable = [
         'company_id',
+        'location_code',
         'location',
         'address',
         'telephone',
         'telefax',
+        'is_default',
     ];
     
     public function company(){
