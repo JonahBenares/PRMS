@@ -301,8 +301,11 @@ const perRow = computed(() => {
 					<!-- Notes -->
 					<table>
 						<tbody>
-							<tr v-if="pr.notes">
-								<td class="px-2 py-1 whitespace-pre-line">{{ pr.notes }}</td>
+							<tr>
+								<td class="px-2 py-1">
+									<div class="font-bold">Notes:</div>
+									<div class="whitespace-pre-line break-words">{{ pr.notes }}</div>
+								</td>
 							</tr>
 							<tr>
 								<td class="px-2 py-0.5 bg-gray-100 font-bold text-center">--- Nothing Follows ---</td>

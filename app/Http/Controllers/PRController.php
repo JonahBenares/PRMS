@@ -738,6 +738,16 @@ public function exportPR($prId)
 
         // ----- Note -----
         $notes = trim((string) ($pr->notes ?? ''));
+        $labelRow = $row;
+
+        // Label row (bold)
+        $merge("A$row:K$row");
+        $text("A$row", 'Notes:');
+        $sheet->getStyle("A$row")->getFont()->setBold(true);
+        $sheet->getRowDimension($row)->setRowHeight(18);
+        $row++;
+
+        // Notes row
         $merge("A$row:K$row");
         $text("A$row", $notes);
         $sheet->getStyle("A$row")->getAlignment()
@@ -747,7 +757,9 @@ public function exportPR($prId)
             $noteLines += max(1, (int) ceil(mb_strlen($line) / 110));
         }
         $sheet->getRowDimension($row)->setRowHeight(max(20, $noteLines * 15 + 4));
-        $sheet->getStyle("A$row:K$row")->getBorders()->getOutline()->setBorderStyle($thin);
+
+        // One border around both rows
+        $sheet->getStyle("A$labelRow:K$row")->getBorders()->getOutline()->setBorderStyle($thin);
         $row++;
 
         $merge("A$row:K$row");
