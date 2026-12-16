@@ -475,6 +475,29 @@ class PRController extends Controller
         }
     }
 
+    // ===== COMPANY LOGO =====
+    // Looks for the logo file in the usual places and returns its full path.
+    private function logoPath(?string $logo): ?string
+    {
+        if (!$logo) return null;
+
+        $logo = preg_replace('#^(public|storage)/#', '', ltrim(str_replace('\\', '/', $logo), '/'));
+
+        $paths = array_merge([
+            storage_path("app/public/$logo"),
+            storage_path("app/private/$logo"),
+            storage_path("app/$logo"),
+            public_path($logo),
+            public_path("images/$logo"),
+        ], glob(storage_path('app/public/*/' . basename($logo))) ?: []);
+
+        foreach ($paths as $path) {
+            if (is_file($path)) return $path;
+        }
+
+        return null;
+    }
+
     // ===== VIEW ONE PR (print page + edit page) =====
     public function get_pr($prId)
     {
@@ -488,6 +511,12 @@ class PRController extends Controller
 
             $location = $pr->company->companylocation->firstWhere('id', $pr->company_location_id);
 
+            // the image itself is sent, so it does not depend on the storage link or APP_URL
+            $logoPath = $this->logoPath($pr->company->company_logo);
+            $pr->company->logo_url = $logoPath
+                ? 'data:' . mime_content_type($logoPath) . ';base64,' . base64_encode(file_get_contents($logoPath))
+                : null;
+
             return response()->json([
                 'success'           => true,
                 'data'              => $pr,
@@ -499,33 +528,31 @@ class PRController extends Controller
         }
     }
 
-    // ===== EXPORT TO EXCEL (for the old purchasing system's "upload_excel_pr") =====
+        // ===== EXPORT TO EXCEL (for the old purchasing system's "upload_excel_pr") =====
     // The old import reads fixed cells, so this layout must not move:
     //   C7 purchase request, C8 date prepared, C11 purpose, C12 end-use
     //   I7 department, I8 department code, I9 requestor, I10 urgency
     //   items from row 14: B qty, C uom, D part no, E description, I WH stock, J date needed
-
-    // ===== EXPORT TO EXCEL (for the old purchasing system's "upload_excel_pr") =====
-    // The old import reads fixed cells, so this layout must not move:
-    //   C7 purchase request, C8 date prepared, C11 purpose, C12 end-use
-    //   I7 department, I8 department code, I9 requestor, I10 urgency
-    //   items from row 14: B qty, C uom, D part no, E description, I WH stock, J date needed
-public function exportPR($prId)
+    public function exportPR($prId)
     {
         // Same data the view page gets from GET /api/pr/{id}.
         $view = $this->get_pr($prId)->getData(true);
         $pr   = (object) $view['data'];
 
-        $logo     = $view['data']['company']['company_logo'] ?? null;
-        $logoPath = $logo ? storage_path('app/public/' . $logo) : '';
-
+        $logoPath    = $this->logoPath($view['data']['company']['company_logo'] ?? null) ?? '';
         $companyName = $view['data']['company']['company_name'] ?? '';
-        $addresses   = array_filter($view['company_addresses'] ?? []);
-        $telefax     = $view['first_telefax'] ?? '';
-        $companyText = implode("\n", array_merge(
-            array_values($addresses),
-            $telefax ? ['Tel/Fax: ' . $telefax] : []
-        ));
+
+        // Same header as the print page: "(location) address - telephone"
+        $all      = collect($view['data']['company']['companylocation'] ?? []);
+        $defaults = $all->filter(fn($l) => (int) ($l['is_default'] ?? 0) === 1);
+        if ($defaults->isEmpty()) {
+            $defaults = $all->where('id', $pr->company_location_id);
+        }
+
+        $headerLines = $defaults->map(fn($l) => [
+            'location' => '(' . $l['location'] . ') ',
+            'details'  => implode(' - ', array_filter([$l['address'] ?? '', $l['telephone'] ?? ''])),
+        ])->values()->all();
 
         $book  = new Spreadsheet();
         $book->getDefaultStyle()->getFont()->setName('Arial Narrow')->setSize(11);
@@ -549,51 +576,101 @@ public function exportPR($prId)
                 ->getStartColor()->setRGB($rgb);
         };
 
-        foreach ([
+        $widths = [
             'A' => 10.5, 'B' => 11.5, 'C' => 10.5, 'D' => 10, 'E' => 10, 'F' => 10,
             'G' => 10, 'H' => 18, 'I' => 11, 'J' => 11, 'K' => 9,
-        ] as $col => $width) {
+        ];
+        foreach ($widths as $col => $width) {
             $sheet->getColumnDimension($col)->setWidth($width);
         }
 
-        // ----- Header: logo | company details | PURCHASE REQUEST -----
-        for ($r = 2; $r <= 5; $r++) {
-            $sheet->getRowDimension($r)->setRowHeight(18);
-        }
-        $merge('A2:B5');
+        // ----- Header: logo (A:C) | company details (D:H) | title (I:K) -----
+        $merge('A2:C5');
+        $merge('D2:H5');
+        $merge('I2:K5');
 
+        // Company name and addresses in one cell, centered as one block like the view
+        $info = new \PhpOffice\PhpSpreadsheet\RichText\RichText();
+        $info->createTextRun(mb_strtoupper($companyName))->getFont()
+            ->setName('Arial Narrow')->setSize(14)->setBold(true);
+
+        $lineCount = 0;
+        foreach ($headerLines as $line) {
+            $info->createTextRun("\n" . $line['location'])->getFont()
+                ->setName('Arial Narrow')->setSize(9)->setBold(true);
+            if ($line['details'] !== '') {
+                $info->createTextRun($line['details'])->getFont()
+                    ->setName('Arial Narrow')->setSize(9);
+            }
+            $lineCount += max(1, (int) ceil(mb_strlen($line['location'] . $line['details']) / 65));
+        }
+        $sheet->setCellValue('D2', $info);
+
+        // Excel does not auto-fit merged cells, so estimate the header height
+        $headerHeight = max(80, 28 + $lineCount * 13);
+        for ($r = 2; $r <= 5; $r++) {
+            $sheet->getRowDimension($r)->setRowHeight($headerHeight / 4);
+        }
+
+        // Title, with DRAFT on its own line
+        $title = new \PhpOffice\PhpSpreadsheet\RichText\RichText();
+        $title->createTextRun('PURCHASE REQUEST')->getFont()
+            ->setName('Arial Narrow')->setSize(14)->setBold(true);
+        if (($pr->status ?? '') === 'Draft') {
+            $draft = $title->createTextRun("\nDRAFT")->getFont();
+            $draft->setName('Arial Narrow')->setSize(9)->setBold(true);
+            $draft->getColor()->setRGB('A16207');
+        }
+        $sheet->setCellValue('I2', $title);
+
+        // Logo: same proportion as the view, centered in A2:C5
         if (is_file($logoPath)) {
-            $logo = new \PhpOffice\PhpSpreadsheet\Worksheet\Drawing();
+            $font = $book->getDefaultStyle()->getFont();
+
+            $colPx = [];
+            foreach (['A', 'B', 'C'] as $col) {
+                $colPx[$col] = \PhpOffice\PhpSpreadsheet\Shared\Drawing::cellDimensionToPixels($widths[$col], $font);
+            }
+            $areaW = array_sum($colPx);
+            $areaH = \PhpOffice\PhpSpreadsheet\Shared\Drawing::pointsToPixels($headerHeight);
+
+            $logo = new Drawing();
             $logo->setPath($logoPath);
+
+            $scale = min(
+                min(192, $areaW - 16) / max(1, $logo->getWidth()),
+                min(96, $areaH - 10) / max(1, $logo->getHeight())
+            );
             $logo->setResizeProportional(true);
-            $logo->setWidthAndHeight(130, 70);
-            $logo->setCoordinates('A2');
-            $logo->setOffsetX(10);
-            $logo->setOffsetY(10);
+            $logo->setHeight((int) round($logo->getHeight() * $scale));
+
+            // find the starting cell, so the offset never exceeds one cell
+            $x = max(0, (int) (($areaW - $logo->getWidth()) / 2));
+            $y = max(0, (int) (($areaH - $logo->getHeight()) / 2));
+
+            $startCol = 'A';
+            foreach ($colPx as $col => $px) {
+                $startCol = $col;
+                if ($x < $px) break;
+                $x -= $px;
+            }
+
+            $rowPx = (int) ($areaH / 4);
+            $startRow = 2 + min(3, intdiv($y, max(1, $rowPx)));
+            $y -= ($startRow - 2) * $rowPx;
+
+            $logo->setCoordinates($startCol . $startRow);
+            $logo->setOffsetX($x);
+            $logo->setOffsetY($y);
             $logo->setWorksheet($sheet);
         }
 
-        $merge('C2:H2');
-        $text('C2', $companyName);
-        $sheet->getStyle('C2')->getFont()->setBold(true)->setSize(13);
-
-        $merge('C3:H5');
-        $text('C3', $companyText);
-        $sheet->getStyle('C3')->getFont()->setSize(10);
-        for ($r = 3; $r <= 5; $r++) {
-            $sheet->getRowDimension($r)->setRowHeight(max(18, (count($addresses) + 1) * 5));
-        }
-
-        $merge('I2:K5');
-        $text('I2', 'PURCHASE REQUEST' . (($pr->status ?? '') === 'Draft' ? ' (DRAFT)' : ''));
-        $sheet->getStyle('I2')->getFont()->setBold(true)->setSize(14);
         $sheet->getStyle('A2:K5')->getAlignment()
             ->setHorizontal(Alignment::HORIZONTAL_CENTER)
             ->setVertical(Alignment::VERTICAL_CENTER)
             ->setWrapText(true);
-        $sheet->getStyle('I2')->getAlignment()->setWrapText(false)->setShrinkToFit(true);
-        $sheet->getStyle('I2:K5')->getBorders()->getLeft()->setBorderStyle($thin);
-        $sheet->getStyle('A5:K5')->getBorders()->getBottom()->setBorderStyle($thin);
+        $sheet->getStyle('I2:K5')->getBorders()->getLeft()->setBorderStyle($medium);
+        $sheet->getStyle('A5:K5')->getBorders()->getBottom()->setBorderStyle($medium);
 
         // ----- PR details (same arrangement as the view) -----
         // The old system reads C7 (PR no.), C8, C11, C12 and I7-I10.
@@ -857,5 +934,4 @@ public function exportPR($prId)
             'Pragma'        => 'no-cache',
         ])->deleteFileAfterSend(true);
     }
-
 }

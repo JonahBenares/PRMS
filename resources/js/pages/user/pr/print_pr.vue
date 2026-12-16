@@ -1,4 +1,3 @@
-
 <script setup>
 import { ref, computed, onMounted } from "vue";
 import { useRoute } from "vue-router";
@@ -7,19 +6,23 @@ import navigation from "@/components/layouts/navigation.vue";
 
 const prId = useRoute().params.id;
 const pr = ref({ pr_items: [], pr_signatories: [] });
-const addresses = ref([]);
-const telefax = ref('');
 
 onMounted(async () => {
 	try {
 		const res = await axios.get(`/api/pr/${prId}`);
 		if (!res.data.success) return;
 		pr.value = res.data.data;
-		addresses.value = res.data.company_addresses ?? [];
-		telefax.value = res.data.first_telefax ?? '';
 	} catch (err) {
 		console.error('Failed to fetch PR:', err);
 	}
+});
+
+// Header: all default locations of the company.
+// If none is marked as default, show the PR's own location.
+const headerLocations = computed(() => {
+	const all = pr.value.company?.companylocation ?? [];
+	const defaults = all.filter(l => Number(l.is_default) === 1);
+	return defaults.length ? defaults : all.filter(l => l.id == pr.value.company_location_id);
 });
 
 // Variant details + additional description
@@ -175,12 +178,14 @@ const printPR = () => {
 
 	doc.close();
 
-	setTimeout(() => {
+	// wait for the logo and item photos before printing
+	const printFrame = async () => {
+		await Promise.all([...doc.images].map(img => img.decode().catch(() => {})));
 		frame.contentWindow.focus();
 		frame.contentWindow.print();
-
 		setTimeout(() => frame.remove(), 1000);
-	}, 600);
+	};
+	setTimeout(printFrame, 600);
 };
 
 const signatories = computed(() => pr.value.pr_signatories ?? []);
@@ -200,24 +205,25 @@ const perRow = computed(() => {
 					<div class="pr-header">
 						<div class="flex items-center justify-center p-2">
 							<img
-								v-if="pr.company?.company_logo"
-								:src="`/storage/${pr.company.company_logo}`"
-								class="max-h-20 max-w-full object-contain"
+								v-if="pr.company?.logo_url"
+								:src="pr.company.logo_url"
+								:alt="pr.company.company_name"
+								class="h-24 w-full object-contain object-right"
 							>
 						</div>
 
 						<div class="flex flex-col justify-center text-center p-2 border-r-2 border-black">
-							<div class="text-lg font-extrabold uppercase leading-tight">
+							<div class="pr-company text-lg font-extrabold uppercase leading-tight">
 								{{ pr.company?.company_name }}
 							</div>
-							<div v-for="(address, i) in addresses" :key="i" class="text-xs leading-snug">
-								{{ address }}
+							<div v-for="loc in headerLocations" :key="loc.id" class="pr-address text-xs leading-snug">
+								<span class="font-bold">({{ loc.location }})</span>
+								{{ [loc.address, loc.telephone].filter(Boolean).join(' - ') }}
 							</div>
-							<div v-if="telefax" class="text-xs leading-snug">Tel/Fax: {{ telefax }}</div>
 						</div>
 
 						<div class="flex flex-col items-center justify-center p-2 text-center">
-							<div class="text-lg font-extrabold uppercase tracking-wide whitespace-nowrap">
+							<div class="pr-title text-lg font-extrabold uppercase whitespace-nowrap">
 								Purchase Request
 							</div>
 							<div v-if="pr.status === 'Draft'" class="text-xs font-bold text-yellow-700">DRAFT</div>
@@ -360,7 +366,7 @@ const perRow = computed(() => {
 }
 .pr-header {
 	display: grid;
-	grid-template-columns: 9rem 1fr 14rem;
+	grid-template-columns: 13rem 1fr 13rem;
 }
 .pr-sheet table {
 	width: 100%;
@@ -400,5 +406,24 @@ const perRow = computed(() => {
 		padding: 0;
 		box-shadow: none;
 	}
+
+		#pr-print .pr-header {
+			grid-template-columns: 7rem minmax(0, 1fr) 7rem;
+		}
+		#pr-print .pr-header img {
+			height: 4.5rem;
+		}
+		#pr-print .pr-company {
+			font-size: 15px;
+		}
+		#pr-print .pr-address {
+			font-size: 9px;
+			white-space: nowrap;
+		}
+		#pr-print .pr-title {
+			font-size: 13px;
+			white-space: normal;
+			line-height: 1.2;
+		}
 }
 </style>
