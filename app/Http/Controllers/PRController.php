@@ -11,6 +11,7 @@ use App\Models\Purpose;
 use App\Models\Enduse;
 use App\Models\Items;
 use App\Models\ItemVariants;
+use App\Models\Uom;
 use App\Models\Signatory;
 use App\Models\PRSeries;
 use App\Models\PRHead;
@@ -82,6 +83,11 @@ class PRController extends Controller
         return response()->json(['data' => Enduse::select('id', 'enduse_name')->orderBy('enduse_name')->get()]);
     }
 
+    public function getUoms()
+    {
+        return response()->json(['data' => Uom::select('id', 'uom_name')->orderBy('uom_name')->get()]);
+    }
+
     public function getCurrentUser(Request $request)
     {
         $user = $request->user();
@@ -115,11 +121,12 @@ class PRController extends Controller
         return ((int) $query->max('series')) + 1;
     }
 
-    private function buildPrNumber($company, $department, $series, $year)
+    private function buildPrNumber($company, $location, $department, $series, $year)
     {
         return $department->department_code . substr($year, -2)
             . '-' . str_pad($series, 4, '0', STR_PAD_LEFT)
-            . '-' . $company->company_code;
+            . '-' . $company->company_code
+            . ($location->location_code ? '-' . $location->location_code : '');
     }
 
     public function getNextPRSeries(Request $request)
@@ -138,10 +145,15 @@ class PRController extends Controller
             return response()->json(['pr_number' => $head->pr_no]);
         }
 
-        $year   = Carbon::now()->year;
-        $series = $this->nextSeries($company->id, $locationId, $year);
+        $location = $company->companylocation()->find($locationId);
+        if (!$location) {
+            return response()->json(['pr_number' => '']);
+        }
 
-        return response()->json(['pr_number' => $this->buildPrNumber($company, $department, $series, $year)]);
+        $year   = Carbon::now()->year;
+        $series = $this->nextSeries($company->id, $location->id, $year);
+
+        return response()->json(['pr_number' => $this->buildPrNumber($company, $location, $department, $series, $year)]);
     }
 
     // ===== SIGNATORIES =====
@@ -328,7 +340,7 @@ class PRController extends Controller
                 $prNo = $head->pr_no;
             } else {
                 $series = $this->nextSeries($company->id, $location->id, $year, true);
-                $prNo   = $this->buildPrNumber($company, $department, $series, $year);
+                $prNo = $this->buildPrNumber($company, $location, $department, $series, $year);
 
                 PRSeries::create([
                     'year' => $year, 'series' => $series,

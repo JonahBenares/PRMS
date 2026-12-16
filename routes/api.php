@@ -166,6 +166,7 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
     Route::get('/pr-purposes',     [PRController::class, 'getPurposes']);
     Route::get('/pr-enduses',      [PRController::class, 'getEnduses']);
     Route::get('/pr-current-user', [PRController::class, 'getCurrentUser']);
+    Route::get('/pr-uoms', [PRController::class, 'getUoms']);
 
     // PR number, signatories, item search
     Route::get('/pr-next-series',  [PRController::class, 'getNextPRSeries']);

@@ -131,6 +131,7 @@ const focusSearch = async (index) => {
 const addRow = () => { rows.value.push(newRow()); focusSearch(rows.value.length - 1); };
 const removeRow = (index) => {
 	closeSearch();
+	closeUom();
 	if (rows.value.length === 1) rows.value = [newRow()];
 	else rows.value.splice(index, 1);
 };
@@ -141,6 +142,40 @@ const changeItem = (index) => {
 };
 const isUsed = (variantId, except) => rows.value.some((r, i) => i !== except && r.variantId === variantId);
 const setExpanded = (open) => rows.value.forEach(r => (r.expanded = open));
+
+// ----- UOM dropdown -----
+const uoms = ref([]);
+const uomDrop = reactive({ row: null, el: null, q: '', active: 0, top: 0, bottom: null, left: 0, width: 0, maxHeight: 224 });
+
+const uomResults = computed(() => {
+	const q = uomDrop.q.trim().toLowerCase();
+	return uoms.value.filter(u => (u.uom_name ?? '').toLowerCase().includes(q));
+});
+const openUom = (index, el) => {
+	const rect = el.getBoundingClientRect();
+	const below = window.innerHeight - rect.bottom - 16;
+	const up = below < 160;
+	const width = Math.max(rect.width, 140);
+	Object.assign(uomDrop, {
+		row: index, el, q: '', active: 0, width,
+		left: Math.min(rect.left, window.innerWidth - width - 8),
+		maxHeight: Math.min(224, up ? rect.top - 16 : below),
+		top: up ? null : rect.bottom + 2,
+		bottom: up ? window.innerHeight - rect.top + 2 : null,
+	});
+};
+const closeUom = () => (uomDrop.row = null);
+const typeUom = (e) => Object.assign(uomDrop, { q: e.target.value, active: 0 });
+const moveUom = async (step) => {
+	uomDrop.active = Math.max(0, Math.min(uomDrop.active + step, uomResults.value.length - 1));
+	await nextTick();
+	document.querySelector('[data-uom-active="true"]')?.scrollIntoView({ block: 'nearest' });
+};
+const pickUom = (uom) => {
+	if (!uom || uomDrop.row === null) return;
+	rows.value[uomDrop.row].uom = uom.uom_name;
+	uomDrop.el.blur();
+};
 
 // ----- item search -----
 const search = reactive({ row: null, status: 'idle', results: [], active: 0, top: 0, left: 0, width: 0, maxHeight: 288 });
@@ -202,6 +237,11 @@ const selectVariant = (index, v) => {
 	});
 	search.results = [];
 	closeSearch();
+};
+
+const onTableScroll = () => {
+	closeSearch();
+	uomDrop.el?.blur();
 };
 
 const resultDetails = (v) => [v.type, v.model, v.size, v.color, v.material, v.part_no && `PN: ${v.part_no}`].filter(Boolean).join(', ');
@@ -353,7 +393,7 @@ const saveAndProceed = async (updateItem, status = 'Saved') => {
 onMounted(async () => {
 	datePrepared.value = new Date().toLocaleDateString('en-CA');
 	fetchCurrentUser();
-	await Promise.all(Object.entries({ companies, departments, employees: requestors, urgencies, purposes, enduses })
+	await Promise.all(Object.entries({ companies, departments, employees: requestors, urgencies, purposes, enduses, uoms })
 		.map(([name, target]) => fetchList(`/api/pr-${name}`, target)));
 	if (editId) await loadPR();
 });
@@ -399,13 +439,13 @@ onMounted(async () => {
 				</div>
 			</div>
 
-			<div class="border border-gray-200 rounded-xl max-h-[65vh] overflow-y-auto text-sm mt-1" @scroll="closeSearch">
+			<div class="border border-gray-200 rounded-xl max-h-[65vh] overflow-y-auto text-sm mt-1" @scroll="onTableScroll">
 				<table class="w-full text-sm">
 					<thead class="bg-blue-50 sticky top-0 z-10">
 						<tr class="font-semibold text-center">
 							<td class="!border-x !border-b p-1" width="3%">#</td>
 							<td class="!border-x !border-b p-1" width="6%">Qty</td>
-							<td class="!border-x !border-b p-1" width="6%">UOM</td>
+							<td class="!border-x !border-b p-1" width="8%">UOM</td>
 							<td class="!border-x !border-b p-1" width="12%">PN No</td>
 							<td class="!border-x !border-b p-1 text-left">Description</td>
 							<td class="!border-x !border-b p-1" width="8%">WH Stock</td>
@@ -422,7 +462,16 @@ onMounted(async () => {
 								<input v-model="row.qty" type="number" min="0" step="any" placeholder="00" class="outline-none w-full p-1 text-center" :class="{ 'bg-red-50': row.variantId && !qtyOk(row) }" />
 							</td>
 							<td class="!border-x !border-b">
-								<input v-model="row.uom" type="text" maxlength="50" placeholder="UOM" class="outline-none w-full p-1 text-center" :class="{ 'bg-red-50': row.variantId && !String(row.uom ?? '').trim() }" />
+								<input
+									type="text" autocomplete="off"
+									:value="uomDrop.row === index ? uomDrop.q : row.uom"
+									:placeholder="row.uom || 'UOM'"
+									@focus="openUom(index, $event.target)" @input="typeUom" @blur="closeUom"
+									@keydown.down.prevent="moveUom(1)" @keydown.up.prevent="moveUom(-1)"
+									@keydown.enter.prevent="pickUom(uomResults[uomDrop.active])" @keydown.esc="$event.target.blur()"
+									class="outline-none w-full p-1 text-center"
+									:class="{ 'bg-red-50': row.variantId && !String(row.uom ?? '').trim() }"
+								/>
 							</td>
 							<td class="!border-x !border-b p-1 text-center break-words">{{ row.pn }}</td>
 							<td class="!border-x !border-b p-1">
@@ -545,6 +594,26 @@ onMounted(async () => {
 		</pageCard>
 
 		<Teleport to="body">
+			<ul
+				v-if="uomDrop.row !== null"
+				@mousedown.prevent
+				class="fixed z-[70] overflow-y-auto bg-white border border-gray-300 rounded shadow-lg text-sm"
+				:style="{
+					top: uomDrop.top === null ? 'auto' : uomDrop.top + 'px',
+					bottom: uomDrop.bottom === null ? 'auto' : uomDrop.bottom + 'px',
+					left: uomDrop.left + 'px', width: uomDrop.width + 'px', maxHeight: uomDrop.maxHeight + 'px',
+				}"
+			>
+				<li
+					v-for="(u, i) in uomResults" :key="u.id"
+					:data-uom-active="i === uomDrop.active"
+					@click="pickUom(u)" @mouseenter="uomDrop.active = i"
+					class="px-3 py-1.5 cursor-pointer"
+					:class="{ 'bg-blue-50': i === uomDrop.active }"
+				>{{ u.uom_name }}</li>
+				<li v-if="!uomResults.length" class="px-3 py-2 text-gray-400 italic">No results found</li>
+			</ul>
+
 			<div
 				v-if="search.row !== null && search.status !== 'idle'"
 				class="fixed z-[70] overflow-y-auto bg-white border border-gray-300 rounded shadow-lg text-sm"
