@@ -13,6 +13,7 @@ import department_list from '../pages/user/masterfile/department.vue'
 import purpose_list from '../pages/user/masterfile/purpose.vue'
 import enduse_list from '../pages/user/masterfile/enduse.vue'
 import employee_list from '../pages/user/masterfile/employee.vue'
+import uom_list from '../pages/user/masterfile/uom.vue'
 import users_list from '../pages/user/masterfile/users.vue'
 import location_item from '../pages/user/masterfile/location_item.vue'
 import location_pr from '../pages/user/masterfile/location_pr.vue'
@@ -79,6 +80,10 @@ const routes = [
         meta:{
             requiresAuth:true
         }
+    },
+    {
+        path:'/masterfile/uom',
+        component: uom_list,
     },
     {
         path:'/masterfile/users',

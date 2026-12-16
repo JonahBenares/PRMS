@@ -15,6 +15,7 @@ use App\Http\Controllers\UserController;
 use App\Http\Controllers\PRLocationController;
 use App\Http\Controllers\ItemController;
 use App\Http\Controllers\SignatoryController;
+use App\Http\Controllers\UomController;
 use App\Http\Controllers\PRController;
 
 /*
@@ -127,6 +128,11 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
     Route::post('/qualifiers', [QualifierController::class, 'store']);
     Route::put('/qualifiers/{id}', [QualifierController::class, 'update']);
     Route::delete('/qualifiers/{id}', [QualifierController::class, 'destroy']);
+
+    //UOM
+    Route::get('/uoms', [UomController::class, 'index']);
+    Route::post('/uoms', [UomController::class, 'store']);
+    Route::put('/uoms/{id}', [UomController::class, 'update']);
 
 
     // USERS

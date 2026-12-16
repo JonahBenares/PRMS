@@ -30,6 +30,7 @@ class DatabaseSeeder extends Seeder
             CompanySeeder::class,
             SignatorySeeder::class,
             QualifierSeeder::class,
+            UomSeeder::class,
         ]);
     }
 }

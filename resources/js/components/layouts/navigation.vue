@@ -125,6 +125,7 @@ const masterfileLinks = [
     // { text: "Location PR", href: "/masterfile/location_pr" },
     { text: "Purpose", href: "/masterfile/purpose" },
     { text: "Qualifier", href: "/masterfile/qualifier" },
+    { text: "UOM", href: "/masterfile/uom" },
     // { text: "Users", href: "/masterfile/users" },
     { text: "Signatories", href: "/masterfile/signatories" },
 ];
