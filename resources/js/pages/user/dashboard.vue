@@ -1,965 +1,626 @@
 <script setup>
-	import { ref, computed, onMounted, watch } from "vue";
-	import { PlusIcon, XMarkIcon } from "@heroicons/vue/24/solid";
-	import navigation from "@/components/layouts/navigation.vue";
-	import pageCard from "@/components/card.vue";
-	import axios from "axios";
-	import { useRouter } from 'vue-router';
-	const router = useRouter();
+import { ref, reactive, computed, onMounted, watch, nextTick, onUnmounted } from "vue";
+import { PlusIcon, XMarkIcon, EyeIcon, ArrowPathIcon, TrashIcon, PhotoIcon, ArrowUturnLeftIcon, ChevronLeftIcon, ChevronRightIcon } from "@heroicons/vue/24/solid";
+import navigation from "@/components/layouts/navigation.vue";
+import pageCard from "@/components/card.vue";
+import searchselect from "@/composables/searchselect.vue";
+import axios from "axios";
+import { useRouter, useRoute } from 'vue-router';
 
-	const companies = ref([]);
-	const locations = ref([]);
-	const selectedCompany = ref("");
-	const selectedCompanyId = ref(null);
-	const selectedLocation = ref("");
-	const departments = ref([]);
-	const selectedDepartment = ref("");
-	const departmentCode = ref("");
-	const requestors = ref([]);
-	const selectedRequestor = ref("");
-	const urgencies = ref([]);
-	const selectedUrgency = ref("");
-	const purposes = ref([]);
-	const selectedPurpose = ref("");
-	const enduses = ref([]);
-	const selectedEnduse = ref("");
-	const prNumber = ref('');
-	const datePrepared = ref('');
-	const notes = ref('');
+const router = useRouter();
+const editId = useRoute().query.edit || null; // /create_pr?edit=ID opens an existing PR
+const prStatus = ref('');
+const hydrating = ref(false);
+const savedSignatories = ref([]);
+const authHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem('token')}` });
 
-	const selectedPurchase = ref("");
+// ===== HEAD =====
+const companies = ref([]), departments = ref([]), requestors = ref([]);
+const urgencies = ref([]), purposes = ref([]), enduses = ref([]);
+const selectedCompanyId = ref(""), selectedLocationId = ref(""), selectedDepartmentId = ref("");
+const selectedRequestorId = ref(""), selectedUrgencyId = ref("");
+const selectedPurposeId = ref(""), selectedEnduseId = ref("");
+const prNumber = ref(""), datePrepared = ref(""), notes = ref("");
 
-	onMounted(async () => {
-		fetchCompanies();
-		fetchDepartments();
-		fetchEmployees();
-		fetchUrgencies();
-		fetchPurposes();
-		fetchEnduses();
-		fetchItems();
-		const today = new Date();
-		// format YYYY-MM-DD for date input
-		datePrepared.value = today.toISOString().split('T')[0];
-	});
+const locations = computed(() => companies.value.find(c => c.id === selectedCompanyId.value)?.companylocation ?? []);
+const departmentCode = computed(() => departments.value.find(d => d.id === selectedDepartmentId.value)?.department_code ?? "");
+const headComplete = computed(() => [selectedCompanyId, selectedLocationId, selectedDepartmentId, selectedRequestorId,
+	selectedUrgencyId, selectedPurposeId, selectedEnduseId].every(r => r.value));
 
-	watch([selectedCompany, selectedDepartment], async ([company, department]) => {
-		if (company) {
-			const res = await axios.get('/api/next-pr-series', {
-				params: { company_name: company, department_name: department }
-			});
-			prNumber.value = res.data.pr_number; // empty if department not selected yet
-		}
-	});
+const fetchList = async (url, target) => {
+	try { target.value = (await axios.get(url)).data.data; } catch (err) { console.error(err); }
+};
 
-		const fetchCompanies = async () => {
-		try {
-			const response = await axios.get('/api/companies');
-			companies.value = response.data.data;
-		} catch (err) {
-			console.error(err);
-		}
-		};
+watch(selectedCompanyId, () => {
+	if (hydrating.value) return;
+	selectedLocationId.value = locations.value.length === 1 ? locations.value[0].id : "";
+});
 
-	watch(selectedCompany, (newVal) => {
-		selectedLocation.value = "";
-		locations.value = [];
+watch([selectedCompanyId, selectedLocationId, selectedDepartmentId], async ([company, location, department]) => {
+	prNumber.value = "";
+	if (!company || !location || !department) return;
+	try {
+		const res = await axios.get('/api/pr-next-series', {
+			params: { company_id: company, company_location_id: location, department_id: department, pr_id: editId }
+		});
+		prNumber.value = res.data.pr_number;
+	} catch (err) { console.error(err); }
+});
 
-		if (!newVal) return;
+// ===== SIGNATORIES =====
+const currentUser = ref(null);
+const isAdmin = ref(false);
+const signatories = ref([]);
+const isPreparedBy = (s) => s.signatory_name?.trim().toLowerCase().startsWith('prepared by');
 
-		const company = companies.value.find(
-			c => c.company_name === newVal
-		);
+const preparedByRow = (source = {}) => ({
+	order_no: 1,
+	signatory_name: source.signatory_name ?? 'Prepared by',
+	options: currentUser.value ? [currentUser.value] : [],
+	employee_id: currentUser.value?.id ?? "",
+});
 
-		if (company) {
-			selectedCompanyId.value = company.id;
-			locations.value = company.companylocation ?? [];
-			if (locations.value.length === 1) {
-				selectedLocation.value = locations.value[0].location;
+const fetchCurrentUser = async () => {
+	try {
+		const res = await axios.get('/api/pr-current-user', { headers: authHeaders() });
+		currentUser.value = res.data.data;
+		isAdmin.value = !!res.data.data.is_admin;
+		if (signatories.value.length) signatories.value[0] = preparedByRow(signatories.value[0]);
+	} catch (err) { console.error(err); }
+};
+
+watch([selectedCompanyId, selectedLocationId], async ([company, location]) => {
+	signatories.value = [];
+	if (!company || !location) return;
+	try {
+		const res = await axios.get('/api/pr-signatories', {
+			params: { company_id: company, company_location_id: location }, headers: authHeaders(),
+		});
+		if (company !== selectedCompanyId.value || location !== selectedLocationId.value) return;
+
+		currentUser.value = res.data.current_user ?? currentUser.value;
+		const list = res.data.data;
+		const others = list.filter(s => !isPreparedBy(s)).map((s, i) => ({
+			order_no: i + 2,
+			signatory_name: s.signatory_name,
+			options: s.employees ?? [],
+			employee_id: s.default_employee_id ?? "",
+		}));
+		signatories.value = [preparedByRow(list.find(isPreparedBy)), ...others];
+
+		// editing: put back the employees chosen when the PR was saved
+		savedSignatories.value.forEach(saved => {
+			const row = signatories.value.find((r, i) => i > 0 && r.signatory_name === saved.signatory_name);
+			if (!row || !saved.employee_id) return;
+			if (!row.options.some(e => e.id === saved.employee_id)) {
+				row.options.push({ id: saved.employee_id, employee_name: saved.employee_name, position: saved.employee_position });
 			}
-		}
+			row.employee_id = saved.employee_id;
+		});
+		savedSignatories.value = [];
+	} catch (err) { console.error(err); }
+});
+
+const signatoriesPerRow = computed(() => {
+	const total = signatories.value.length;
+	return total <= 3 ? total : Math.ceil(total / 2);
+});
+const openSig = ref(null), sigSearch = ref("");
+const employee = (sig) => sig.options.find(e => e.id === sig.employee_id);
+const searchEmployees = (sig) => {
+	const q = sigSearch.value.trim().toLowerCase();
+	return sig.options.filter(e => (e.employee_name ?? "").toLowerCase().includes(q));
+};
+const pickEmployee = (sig, emp, event) => {
+	sig.employee_id = emp.id;
+	event.target.closest('.relative').querySelector('input').blur();
+};
+
+// ===== ITEMS =====
+const emptyVariant = () => ({
+	variantId: null, itemName: "", pn: "", type: "", model: "", size: "", color: "",
+	material: "", rating: "", otherSpecs: "", images: [], showPhoto: true, expanded: true, otherDescription: "",
+});
+const newRow = () => ({ id: Date.now() + Math.random(), qty: "", uom: "", searchQuery: "", whStock: "", dateNeeded: "", ...emptyVariant() });
+const rows = ref([newRow()]);
+
+const focusSearch = async (index) => {
+	await nextTick();
+	document.querySelector(`[data-row="${index}"]`)?.focus();
+};
+const addRow = () => { rows.value.push(newRow()); focusSearch(rows.value.length - 1); };
+const removeRow = (index) => {
+	closeSearch();
+	if (rows.value.length === 1) rows.value = [newRow()];
+	else rows.value.splice(index, 1);
+};
+const changeItem = (index) => {
+	Object.assign(rows.value[index], emptyVariant(), { searchQuery: "", uom: "" });
+	search.results = [];
+	focusSearch(index);
+};
+const isUsed = (variantId, except) => rows.value.some((r, i) => i !== except && r.variantId === variantId);
+const setExpanded = (open) => rows.value.forEach(r => (r.expanded = open));
+
+// ----- item search -----
+const search = reactive({ row: null, status: 'idle', results: [], active: 0, top: 0, left: 0, width: 0, maxHeight: 288 });
+let searchTimer = null, searchSeq = 0;
+
+const placeDropdown = (el) => {
+	const rect = el.getBoundingClientRect();
+	const width = Math.min(Math.max(rect.width, 380), window.innerWidth - 16);
+	Object.assign(search, {
+		top: rect.bottom + 2,
+		left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+		width,
+		maxHeight: Math.max(160, Math.min(288, window.innerHeight - rect.bottom - 16)),
 	});
-
-	const fetchDepartments = async () => {
-		try {
-			const response = await axios.get('/api/departments');
-			departments.value = response.data.data;
-		} catch (err) {
-			console.error(err);
-		}
-	};
-
-	watch(selectedDepartment, (newVal) => {
-		departmentCode.value = "";
-
-		if (!newVal) return;
-
-		const dept = departments.value.find(
-			d => d.department_name === newVal
-		);
-
-		if (dept) {
-			departmentCode.value = dept.department_code;
-		}
-	});
-
-	const fetchEmployees = async () => {
-		try {
-			const response = await axios.get("/api/employees");
-			requestors.value = response.data.data;
-		} catch (err) {
-			console.error(err);
-		}
-	};
-
-	const fetchUrgencies = async () => {
-		try {
-			const res = await axios.get("/api/urgencies");
-			urgencies.value = res.data; // assuming your API returns the array directly
-		} catch (err) {
-			console.error(err);
-		}
-	};
-
-	const fetchPurposes = async () => {
-		try {
-			const res = await axios.get("/api/purposes");
-			purposes.value = res.data;
-		} catch (err) {
-			console.error(err);
-		}
-	};
-
-	const fetchEnduses = async () => {
-		try {
-			const res = await axios.get("/api/enduses");
-			enduses.value = res.data;
-		} catch (err) {
-			console.error(err);
-		}
-	};
-
-	// ===== ITEM TABLE LOGIC =====
-	const items = ref([]);
-	const showDropdownIndex = ref(null);
-	const filteredItems = ref([]);
-	const noResults = ref(false);
-
-
-	const newRow = () => ({
-	id: Date.now() + Math.random(),
-	qty: "",
-	uom: "",
-	searchQuery: "",
-	itemCode: "",
-	itemName: "",
-	pn: "",
-	category: "",
-	brand: "",
-	model: "",
-	size: "",
-	color: "",
-	material: "",
-	unit: "",
-	serial: "",
-	whStock: "",
-	dateNeeded: "",
-	});
-
-	const rows = ref([newRow()]);
-
-		const addRow = () => rows.value.push(newRow());
-		const removeRow = (index) => rows.value.splice(index, 1);
-
-	const fetchItems = async () => {
-		try {
-			const res = await axios.get("/api/items");
-			items.value = res.data;
-		} catch (err) {
-			console.error(err);
-		}
-		};
-	// Filter items for dropdown based on search
-	const filterItems = async (index) => {
-	const query = rows.value[index].searchQuery || "";
-
-	if (!query) {
-		filteredItems.value = [];
-		noResults.value = false;
+};
+const runSearch = async (q) => {
+	const seq = ++searchSeq;
+	let results = [];
+	try {
+		results = (await axios.get('/api/pr-item-search', { params: { q }, headers: authHeaders() })).data.data;
+	} catch (err) { console.error(err); }
+	if (seq !== searchSeq) return;
+	Object.assign(search, { results, status: 'done', active: 0 });
+};
+const openSearch = (index, el, delay) => {
+	placeDropdown(el);
+	Object.assign(search, { row: index, active: 0 });
+	clearTimeout(searchTimer);
+	const q = rows.value[index].searchQuery.trim();
+	if (!q) {
+		searchSeq++;
+		Object.assign(search, { results: [], status: 'idle' });
 		return;
 	}
+	search.status = 'loading';
+	searchTimer = setTimeout(() => runSearch(q), delay);
+};
+const onSearchInput = (index, e) => {
+	rows.value[index].searchQuery = e.target.value;
+	openSearch(index, e.target, 300);
+};
+const closeSearch = () => {
+	clearTimeout(searchTimer);
+	searchSeq++;
+	Object.assign(search, { row: null, status: 'idle' });
+};
+const moveActive = (step) => {
+	if (search.results.length) search.active = Math.max(0, Math.min(search.active + step, search.results.length - 1));
+};
+const selectVariant = (index, v) => {
+	if (!v || isUsed(v.variant_id, index)) return;
+	setExpanded(false);
+	Object.assign(rows.value[index], emptyVariant(), {
+		variantId: v.variant_id, searchQuery: "",
+		itemName: v.item_description ?? "", pn: v.part_no ?? "",
+		type: v.type ?? "", model: v.model ?? "", size: v.size ?? "", color: v.color ?? "",
+		material: v.material ?? "", rating: v.rating ?? "", otherSpecs: v.other_specs ?? "",
+		images: [0, 1, 2].map(i => ({ url: v.photos?.[i] ?? null, original: v.photos?.[i] ?? null, file: null, removed: false })),
+	});
+	search.results = [];
+	closeSearch();
+};
 
+const resultDetails = (v) => [v.type, v.model, v.size, v.color, v.material, v.part_no && `PN: ${v.part_no}`].filter(Boolean).join(', ');
+const specLines = (row) => [
+	['Type', row.type], ['Model', row.model], ['Size', row.size], ['Color', row.color],
+	['Material', row.material], ['Rating', row.rating], ['Other Specs', row.otherSpecs],
+].filter(([, value]) => value && String(value).trim());
+
+// ----- photos -----
+const changed = (row) => row.images.some(p => p.file || p.removed);
+const pickPhoto = (photo, e) => {
+	const file = e.target.files[0];
+	e.target.value = "";
+	if (!file) return;
+	if (file.size > 5 * 1024 * 1024) return alert('Photo must be 5MB or less');
+	Object.assign(photo, { file, url: URL.createObjectURL(file), removed: false });
+};
+const removePhoto = (photo) => Object.assign(photo, { file: null, url: null, removed: !!photo.original });
+const undoPhoto = (photo) => Object.assign(photo, { file: null, url: photo.original, removed: false });
+const photoState = (p) => p.removed ? 'Removed' : p.file ? (p.original ? 'Replaced' : 'Added') : '';
+const badge = (p) => ({ Removed: 'bg-red-600', Replaced: 'bg-amber-600', Added: 'bg-green-600' })[photoState(p)];
+
+// photo viewer for one item
+const viewer = reactive({ photos: [], index: 0, title: "" });
+const viewPhoto = (row, photo) => {
+	const photos = row.images.filter(p => p.url).map(p => p.url);
+	Object.assign(viewer, { photos, index: photos.indexOf(photo.url), title: row.itemName });
+};
+const stepPhoto = (step) => (viewer.index = (viewer.index + step + viewer.photos.length) % viewer.photos.length);
+const onKey = (e) => {
+	if (viewer.photos.length) {
+		if (e.key === 'Escape') viewer.photos = [];
+		if (e.key === 'ArrowLeft') stepPhoto(-1);
+		if (e.key === 'ArrowRight') stepPhoto(1);
+	} else if (e.key === 'Escape') askUpdate.value = false;
+};
+onMounted(() => window.addEventListener('keydown', onKey));
+onUnmounted(() => window.removeEventListener('keydown', onKey));
+
+// ===== LOAD AN EXISTING PR (draft or saved) =====
+const loadPR = async () => {
+	hydrating.value = true;
 	try {
-		const res = await axios.get("/api/items-search", {
-		params: { q: query }
-		});
+		const res = await axios.get(`/api/pr/${editId}`, { headers: authHeaders() });
+		const pr = res.data.data;
 
-		filteredItems.value = res.data;
-		noResults.value = res.data.length === 0;
+		prStatus.value = pr.status;
+		selectedCompanyId.value = pr.company_id || "";
+		selectedLocationId.value = pr.company_location_id || "";
+		selectedDepartmentId.value = pr.department_id || "";
+		selectedRequestorId.value = pr.requestor_id || "";
+		selectedUrgencyId.value = pr.qualifier_id || "";
+		selectedPurposeId.value = pr.purpose_id || "";
+		selectedEnduseId.value = pr.enduse_id || "";
+		notes.value = pr.notes ?? "";
+		savedSignatories.value = pr.pr_signatories ?? [];
+
+		const rowsFromPR = (pr.pr_items ?? []).map(it => ({
+			...newRow(),
+			qty: it.qty, whStock: it.wh_stocks ?? "", dateNeeded: (it.date_needed ?? "").slice(0, 10),
+			variantId: it.item_variant_id, itemName: it.item_description ?? "", pn: it.part_no ?? "", uom: it.uom ?? "",
+			type: it.type ?? "", model: it.model ?? "", size: it.size ?? "", color: it.color ?? "",
+			material: it.material ?? "", rating: it.rating ?? "", otherSpecs: it.other_specs ?? "",
+			otherDescription: it.other_description ?? "",
+			showPhoto: !(it.show_photo === 0 || it.show_photo === false),
+			expanded: false,
+			images: [0, 1, 2].map(i => ({ url: it.photo_urls?.[i] ?? null, original: it.photo_urls?.[i] ?? null, file: null, removed: false })),
+		}));
+		if (rowsFromPR.length) rows.value = rowsFromPR;
+
+		await nextTick(); // let the watchers run while hydrating is still true
 	} catch (err) {
 		console.error(err);
-		filteredItems.value = [];
-		noResults.value = true;
+		alert('Failed to load the PR');
+	} finally {
+		hydrating.value = false;
 	}
-	};
+};
 
-	const onSearchInput = (index) => {
-	const row = rows.value[index];
+// ===== SAVE (status is only "Saved" or "Draft") =====
+const filledRows = computed(() => rows.value.filter(r => r.variantId));
+const changedRows = computed(() => filledRows.value.filter(changed));
+const qtyOk = (row) => Number(row.qty) > 0;
+const canProceed = computed(() => headComplete.value && filledRows.value.length > 0
+	&& filledRows.value.every(r => qtyOk(r) && String(r.uom ?? "").trim()));
+// a draft only needs what the PR number is built from; every picked item still needs a quantity
+const canDraft = computed(() =>
+	!!(selectedCompanyId.value && selectedLocationId.value && selectedDepartmentId.value) && filledRows.value.every(qtyOk)
+);
+const askUpdate = ref(false);
+const saving = ref(''); // '' | 'Saved' | 'Draft'
 
-	const currentCode = row.variant?.variant_item_code || "";
+const proceed = () => {
+	if (!canProceed.value) return;
+	if (isAdmin.value && changedRows.value.length) askUpdate.value = true;
+	else saveAndProceed(false, 'Saved');
+};
+const saveDraft = () => canDraft.value && saveAndProceed(false, 'Draft');
 
-	// If input is empty OR input no longer matches the selected variant → clear
-	if (!row.searchQuery || row.searchQuery !== currentCode) {
-		row.itemCode = "";
-		row.itemName = "";
-		row.pn = "";
-		row.uom = "";
-		row.brand = "";
-		row.model = "";
-		row.size = "";
-		row.color = "";
-		row.material = "";
-		row.type = "";
-		row.variant = null;
+const saveAndProceed = async (updateItem, status = 'Saved') => {
+	if (saving.value) return;
+	saving.value = status;
+	askUpdate.value = false;
+
+	const form = new FormData();
+	const add = (key, value) => form.append(key, value ?? '');
+
+	Object.entries({
+		pr_id: editId,
+		company_id: selectedCompanyId.value, company_location_id: selectedLocationId.value,
+		department_id: selectedDepartmentId.value, requestor_id: selectedRequestorId.value,
+		qualifier_id: selectedUrgencyId.value, purpose_id: selectedPurposeId.value,
+		enduse_id: selectedEnduseId.value, notes: notes.value, status,
+	}).forEach(([k, v]) => add(k, v));
+
+	filledRows.value.forEach((row, i) => {
+		const p = `items[${i}]`;
+		add(`${p}[item_variant_id]`, row.variantId);
+		add(`${p}[qty]`, row.qty);
+		add(`${p}[uom]`, row.uom);
+		add(`${p}[other_description]`, row.otherDescription);
+		add(`${p}[show_photo]`, row.showPhoto ? 1 : 0);
+		add(`${p}[whStock]`, row.whStock);
+		add(`${p}[dateNeeded]`, row.dateNeeded);
+		add(`${p}[update_item]`, updateItem && changed(row) ? 1 : 0);
+		row.images.forEach((photo, s) => {
+			if (photo.file) form.append(`${p}[images][${s}]`, photo.file);
+			if (photo.removed) add(`${p}[remove][${s}]`, 1);
+		});
+	});
+
+	signatories.value.forEach((s, i) => {
+		add(`signatories[${i}][order_no]`, s.order_no);
+		add(`signatories[${i}][signatory_name]`, s.signatory_name);
+		add(`signatories[${i}][employee_id]`, s.employee_id);
+	});
+
+	try {
+		const res = await axios.post('/api/pr/save', form, { headers: authHeaders() });
+		if (res.data.success) router.push(status === 'Draft' ? '/pr_list' : `/print_pr/${res.data.pr_id}`);
+	} catch (err) {
+		console.error(err);
+		alert(err.response?.data?.message || 'Failed to save PR');
+	} finally {
+		saving.value = '';
 	}
+};
 
-	// Always call filterItems to show dropdown while typing
-	filterItems(index);
-	};
-
-	const selectItem = (rowIndex, item) => {
-	const variant = item.item_variants?.[0] || {};
-
-	rows.value[rowIndex] = {
-		...rows.value[rowIndex],
-		itemCode: variant.variant_item_code || item.item_code,
-		itemName: item.item_description,
-		pn: variant.part_no || "",
-		uom: variant.uom || "", // ✅ get uom from variant
-		brand: variant.brand || "",
-		model: variant.model || "",
-		size: variant.size || "",
-		color: variant.color || "",
-		material: variant.material || "",
-		type: variant.type || "",
-		searchQuery: variant.variant_item_code || item.item_code,
-		variant: variant, // optional: store selected variant for future use
-	};
-
-	filteredItems.value = [];
-	showDropdownIndex.value = null;
-	};
-
-
-	const saveAndProceed  = async () => {
-		try {
-			const itemsData = rows.value.map(row => ({
-				qty: row.qty,
-				itemCode: row.itemCode,
-				item_variant_id: row.variant?.id,
-				uom: row.uom,
-				brand: row.brand,
-				model: row.model,
-				size: row.size,
-				color: row.color,
-				material: row.material,
-				type: row.type,
-				whStock: row.whStock,
-				dateNeeded: row.dateNeeded
-			}));
-
-			const payload = {
-				company_id: selectedCompanyId.value,
-				company_code: companies.value.find(c => c.company_name === selectedCompany.value)?.company_code,
-				company_name: selectedCompany.value,
-				pr_no: prNumber.value,
-				location_id: locations.value.find(l => l.location === selectedLocation.value)?.id ?? null,
-				location_name: selectedLocation.value,
-				date_prepared: datePrepared.value,
-				department_id: departments.value.find(d => d.department_name === selectedDepartment.value)?.id ?? null,
-				department_name: selectedDepartment.value,
-				department_code: departmentCode.value,
-				requestor_id: requestors.value.find(r => r.employee_name === selectedRequestor.value)?.id ?? null,
-				requestor_name: selectedRequestor.value,
-				urgency_id: urgencies.value.find(u => u.qualifier_name === selectedUrgency.value)?.id ?? null,
-				urgency_name: selectedUrgency.value,
-				purpose_id: purposes.value.find(p => p.purpose_name === selectedPurpose.value)?.id ?? null,
-				purpose_name: selectedPurpose.value,
-				enduse_id: enduses.value.find(e => e.enduse_name === selectedEnduse.value)?.id ?? null,
-				enduse_name: selectedEnduse.value,
-				notes: notes.value, // now it saves
-				status: 'Save',
-				items: itemsData
-			};
-
-			const token = localStorage.getItem('token'); // 🔑 get token
-
-			const res = await axios.post('/api/pr/save', payload, {
-				headers: {
-					Authorization: `Bearer ${token}`
-				}
-			});
-
-			if (res.data.success) {
-				const prId = res.data.pr_id;
-
-				// Redirect to printing page with PR ID as query or param
-				router.push(`/print_pr/${prId}`);
-			}
-		} catch (err) {
-			console.error(err);
-			alert('Failed to save PR');
-		}
-	};
-	const brands = ref(["Apple", "Samsung", "Sony"]); // existing brands
-	const newBrand = ref("");
-
-	function addBrand() {
-	const value = newBrand.value.trim();
-	if (value && !brands.value.includes(value)) {
-		brands.value.push(value);
-	}
-	newBrand.value = "";
-	}
-
-	function removeBrand(index) {
-	brands.value.splice(index, 1);
-	}
-
-	function deleteAll() {
-	brands.value = [];
-	}
-
-	function checkComma(event) {
-	if (event.key === ",") {
-		event.preventDefault();
-		addBrand();
-	}
-	}
+onMounted(async () => {
+	datePrepared.value = new Date().toLocaleDateString('en-CA');
+	fetchCurrentUser();
+	await Promise.all(Object.entries({ companies, departments, employees: requestors, urgencies, purposes, enduses })
+		.map(([name, target]) => fetchList(`/api/pr-${name}`, target)));
+	if (editId) await loadPR();
+});
 </script>
-<template> 
+
+<template>
 	<navigation>
 		<pageCard>
-			<div class="flex justify-start mb-4">
-				<span class="w-2 bg-blue-700 mb-2 mt-0 mr-5 rounded"></span>
-				<div>
-					<h2 class="text-2xl font-bold mb-2">PR FORM</h2>
-				</div>
-				<!-- <div class="px-2 mt-1">
-					<span class="text-emerald-500 text-white font-semibold">Revise</span>
-				</div> -->
+			<div class="flex justify-start mb-2">
+				<span class="w-2 bg-blue-700 mr-3 rounded"></span>
+				<h2 class="text-xl font-bold">PR FORM</h2>
+				<span v-if="editId" class="ml-3 self-center rounded px-2 py-0.5 text-xs font-medium" :class="prStatus === 'Draft' ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800'">Editing {{ prStatus }}</span>
 			</div>
-			<div class="mb-3">
-				<table class="w-full text-sm ">
-					<thead>
-						<tr>
-							<td class="px-1 text-gray-500">Company</td>
-							<td class="pb-1 w-[37.5%]">
-								<select v-model="selectedCompany" class="outline-none w-full border rounded py-1 px-1">
-									<option value="">Select Company</option>
-									<option v-for="comp in companies" :key="comp.id" :value="comp.company_name">
-										{{ comp.company_name }}
-									</option>
-								</select>
-							</td>
-							<td class="pl-3 px-1 text-gray-500">Department</td>
-							<td class="pb-1 w-[37.5%]">
-								<select v-model="selectedDepartment" class="outline-none w-full border rounded py-1 px-1">
-									<option value="">Select Department</option>
-									<option
-										v-for="dept in departments"
-										:key="dept.id"
-										:value="dept.department_name"
-									>
-										{{ dept.department_name }}
-									</option>
-								</select>
-							</td>
-						</tr>
-						<tr>
-							<td class=" px-1 text-gray-500">Location</td>
-							<td class="pb-1 w-[37.5%]">
-								<select
-									v-model="selectedLocation"
-									class="outline-none w-full border rounded py-1 px-1"
-									:disabled="!selectedCompany"
-								>
-									<option value="">Select Location</option>
-									<option
-										v-for="loc in locations"
-										:key="loc.id"
-										:value="loc.location"
-									>
-										{{ loc.location }}
-									</option>
-								</select>
-							</td>
-							<td class="pl-3 px-1 text-gray-500">Department Code</td>
-							<td class="pb-1 w-[37.5%]">
-								<input type="text" class="outline-none w-full border rounded py-1 px-1" v-model="departmentCode" readonly>
-							</td>
-						</tr>
-						<tr>
-							<td class=" px-1 text-gray-500">PR No</td>
-							<td class="pb-1 w-[37.5%]">
-								<input type="text" class="outline-none w-full border rounded py-1 px-1" :value="prNumber" readonly>
-							</td>
-							<td class="pl-3 px-1 text-gray-500">Requestor</td>
-							<td class="pb-1 w-[37.5%]">
-								<select
-									v-model="selectedRequestor"
-									class="outline-none w-full border rounded py-1 px-1 disabled:bg-gray-100 disabled:cursor-not-allowed"
-								>
-									<option value="">Select Requestor</option>
-									<option
-										v-for="emp in requestors"
-										:key="emp.id"
-										:value="emp.employee_name"
-									>
-										{{ emp.employee_name }}
-									</option>
-								</select>
-							</td>
-						</tr>
-						<tr>
-							<td class=" px-1 text-gray-500" width="">Date Prepared</td>
-							<td class="pb-1" width="37.5%">
-								<input type="date" class="outline-none w-full border rounded py-1 px-2" v-model="datePrepared" readonly>
-							</td>
-							<td class="pl-3 px-1 text-gray-500">Urgency</td>
-							<td class="pb-1 w-[37.5%]">
-								<select
-									v-model="selectedUrgency"
-									class="outline-none w-full border rounded py-1 px-1 disabled:bg-gray-100 disabled:cursor-not-allowed"
-								>
-									<option value="">Select Urgency</option>
-									<option
-										v-for="urgency in urgencies"
-										:key="urgency.id"
-										:value="urgency.qualifier_name"
-									>
-										{{ urgency.qualifier_name }}
-									</option>
-								</select>
-							</td>
-						</tr>
-						<tr>
-							<td class="px-1 text-gray-500">Purpose</td>
-							<td class="pb-1" colspan="3">
-								<select v-model="selectedPurpose" class="outline-none w-full border rounded py-1 px-1">
-									<option value="">Select Purpose</option>
-									<option v-for="purpose in purposes" :key="purpose.id" :value="purpose.purpose_name">
-										{{ purpose.purpose_name }}
-									</option>
-								</select>
-							</td>
-						</tr>
-						<tr>
-							<td class="px-1 text-gray-500">End-use</td>
-							<td class="pb-1" colspan="3">
-								<select v-model="selectedEnduse" class="outline-none w-full border rounded py-1 px-1">
-									<option value="">Select End-use</option>
-									<option v-for="enduse in enduses" :key="enduse.id" :value="enduse.enduse_name">
-										{{ enduse.enduse_name }}
-									</option>
-								</select>
+
+			<div class="pr-head grid grid-cols-[7rem_1fr_7rem_1fr] items-center gap-x-3 gap-y-1 text-sm">
+				<span class="text-gray-500">Company</span>
+				<div><searchselect v-model="selectedCompanyId" :options="companies" label-key="company_name" placeholder="Select Company" /></div>
+				<span class="text-gray-500">Department</span>
+				<div><searchselect v-model="selectedDepartmentId" :options="departments" label-key="department_name" placeholder="Select Department" /></div>
+				<span class="text-gray-500">Location</span>
+				<div><searchselect v-model="selectedLocationId" :options="locations" label-key="location" placeholder="Select Location" :disabled="!selectedCompanyId" /></div>
+				<span class="text-gray-500">Department Code</span>
+				<input type="text" :value="departmentCode" disabled class="w-full border rounded py-1 px-2 bg-gray-100" />
+				<span class="text-gray-500">PR No</span>
+				<input type="text" :value="prNumber" disabled class="w-full border rounded py-1 px-2 bg-gray-100" />
+				<span class="text-gray-500">Requestor</span>
+				<div><searchselect v-model="selectedRequestorId" :options="requestors" label-key="employee_name" placeholder="Select Requestor" /></div>
+				<span class="text-gray-500">Date Prepared</span>
+				<input type="date" :value="datePrepared" disabled class="w-full border rounded py-1 px-2 bg-gray-100" />
+				<span class="text-gray-500">Urgency</span>
+				<div><searchselect v-model="selectedUrgencyId" :options="urgencies" label-key="qualifier_name" placeholder="Select Urgency" /></div>
+				<span class="text-gray-500">Purpose</span>
+				<div class="col-span-3"><searchselect v-model="selectedPurposeId" :options="purposes" label-key="purpose_name" placeholder="Select Purpose" /></div>
+				<span class="text-gray-500">End-use</span>
+				<div class="col-span-3"><searchselect v-model="selectedEnduseId" :options="enduses" label-key="enduse_name" placeholder="Select End-use" /></div>
+			</div>
+
+			<div class="flex justify-between items-center mt-3 text-sm">
+				<span class="text-gray-500">{{ filledRows.length }} item(s)</span>
+				<div class="flex gap-3 text-blue-600">
+					<button type="button" @click="setExpanded(true)">Expand all</button>
+					<button type="button" @click="setExpanded(false)">Collapse all</button>
+				</div>
+			</div>
+
+			<div class="border border-gray-200 rounded-xl max-h-[65vh] overflow-y-auto text-sm mt-1" @scroll="closeSearch">
+				<table class="w-full text-sm">
+					<thead class="bg-blue-50 sticky top-0 z-10">
+						<tr class="font-semibold text-center">
+							<td class="!border-x !border-b p-1" width="3%">#</td>
+							<td class="!border-x !border-b p-1" width="6%">Qty</td>
+							<td class="!border-x !border-b p-1" width="6%">UOM</td>
+							<td class="!border-x !border-b p-1" width="12%">PN No</td>
+							<td class="!border-x !border-b p-1 text-left">Description</td>
+							<td class="!border-x !border-b p-1" width="8%">WH Stock</td>
+							<td class="!border-x !border-b p-1" width="10%">Date Needed</td>
+							<td class="!border-x !border-b p-1" width="3%">
+								<button @click="addRow" type="button" title="Add item" class="bg-blue-600 p-1 rounded-full"><PlusIcon class="size-4 text-white" /></button>
 							</td>
 						</tr>
 					</thead>
+					<tbody>
+						<tr v-for="(row, index) in rows" :key="row.id" class="align-top">
+							<td class="!border-x !border-b p-1 text-center">{{ index + 1 }}</td>
+							<td class="!border-x !border-b">
+								<input v-model="row.qty" type="number" min="0" step="any" placeholder="00" class="outline-none w-full p-1 text-center" :class="{ 'bg-red-50': row.variantId && !qtyOk(row) }" />
+							</td>
+							<td class="!border-x !border-b">
+								<input v-model="row.uom" type="text" maxlength="50" placeholder="UOM" class="outline-none w-full p-1 text-center" :class="{ 'bg-red-50': row.variantId && !String(row.uom ?? '').trim() }" />
+							</td>
+							<td class="!border-x !border-b p-1 text-center break-words">{{ row.pn }}</td>
+							<td class="!border-x !border-b p-1">
+								<input
+									v-if="!row.variantId"
+									:data-row="index" type="text" autocomplete="off" :value="row.searchQuery"
+									@input="onSearchInput(index, $event)" @focus="openSearch(index, $event.target, 0)" @blur="closeSearch"
+									@keydown.down.prevent="moveActive(1)" @keydown.up.prevent="moveActive(-1)"
+									@keydown.enter.prevent="selectVariant(index, search.results[search.active])" @keydown.esc="closeSearch"
+									class="w-full border rounded px-2 py-1 outline-none focus:border-blue-500"
+									placeholder="Search item name, code, part no, size, color..."
+								/>
+
+								<div v-else class="px-1">
+									<div class="flex items-start justify-between gap-2">
+										<button type="button" class="font-semibold text-left" :aria-expanded="row.expanded" @click="row.expanded = !row.expanded">
+											{{ row.expanded ? '▾' : '▸' }} {{ row.itemName }}
+										</button>
+										<button type="button" @click="changeItem(index)" class="text-xs text-blue-600 shrink-0">Change item</button>
+									</div>
+
+									<p class="text-xs leading-relaxed text-gray-700 break-words">
+										<span v-for="([label, value], n) in specLines(row)" :key="label">
+											<span class="text-gray-400">{{ label }}:</span> {{ value }}{{ n < specLines(row).length - 1 ? '; ' : '' }}
+										</span>
+									</p>
+									<p v-if="!row.expanded && row.otherDescription" class="text-xs italic text-gray-600 break-words">{{ row.otherDescription }}</p>
+									<div v-if="!row.expanded && row.showPhoto" class="flex gap-1 mt-1">
+										<template v-for="(photo, p) in row.images" :key="p">
+											<img v-if="photo.url" :src="photo.url" @click="viewPhoto(row, photo)" class="w-10 h-10 object-cover border rounded cursor-zoom-in" />
+										</template>
+									</div>
+
+									<div v-if="row.expanded" class="space-y-2 pt-1 pb-2">
+										<textarea v-model="row.otherDescription" rows="2" placeholder="Additional description" class="w-full border rounded px-2 py-1 outline-none focus:border-blue-500"></textarea>
+										<label class="inline-flex items-center gap-2 text-xs text-gray-600">
+											<input type="checkbox" v-model="row.showPhoto" /> Display photos
+										</label>
+										<div v-if="row.showPhoto" class="flex flex-wrap gap-3">
+											<div v-for="(photo, p) in row.images" :key="p" class="w-28 border rounded-lg overflow-hidden bg-white">
+												<div class="relative h-24 bg-gray-50">
+													<button v-if="photo.url" type="button" class="block w-full h-full cursor-zoom-in" title="View photo" @click="viewPhoto(row, photo)">
+														<img :src="photo.url" class="w-full h-full object-cover" />
+													</button>
+													<label v-else class="flex flex-col items-center justify-center h-full text-xs text-gray-400 cursor-pointer hover:text-blue-600 hover:bg-blue-50">
+														<PhotoIcon class="size-6" /> Add photo
+														<input type="file" accept="image/*" class="sr-only" @change="pickPhoto(photo, $event)" />
+													</label>
+													<span v-if="photoState(photo)" class="absolute top-1 left-1 rounded px-1.5 text-[10px] text-white" :class="badge(photo)">{{ photoState(photo) }}</span>
+												</div>
+												<div v-if="photo.url || photoState(photo)" class="flex justify-around border-t py-1">
+													<button v-if="photo.url" type="button" title="View" aria-label="View photo" @click="viewPhoto(row, photo)"><EyeIcon class="size-4 text-gray-600" /></button>
+													<label v-if="photo.url" title="Replace" class="cursor-pointer">
+														<ArrowPathIcon class="size-4 text-blue-600" />
+														<input type="file" accept="image/*" class="sr-only" aria-label="Replace photo" @change="pickPhoto(photo, $event)" />
+													</label>
+													<button v-if="photo.url" type="button" title="Remove" aria-label="Remove photo" @click="removePhoto(photo)"><TrashIcon class="size-4 text-red-600" /></button>
+													<button v-if="photoState(photo)" type="button" title="Undo" aria-label="Undo change" @click="undoPhoto(photo)"><ArrowUturnLeftIcon class="size-4 text-gray-600" /></button>
+												</div>
+											</div>
+										</div>
+										<div v-if="changed(row) && !isAdmin" class="text-xs text-amber-600">Photo changes are saved on this PR only.</div>
+									</div>
+								</div>
+							</td>
+							<td class="!border-x !border-b p-1"><input v-model="row.whStock" type="text" class="outline-none w-full" /></td>
+							<td class="!border-x !border-b p-1"><input v-model="row.dateNeeded" type="date" class="outline-none w-full" /></td>
+							<td class="!border-x !border-b p-1 text-center">
+								<button @click="removeRow(index)" type="button" title="Remove item" class="bg-red-600 p-1 rounded-full"><XMarkIcon class="size-4 text-white" /></button>
+							</td>
+						</tr>
+						<tr>
+							<td colspan="8" class="!border-x !border-b px-2 py-1">
+								<button type="button" @click="addRow" class="inline-flex items-center gap-1 text-blue-600"><PlusIcon class="size-4" /> Add Item</button>
+							</td>
+						</tr>
+						<tr>
+							<td class="p-0" colspan="8"><textarea v-model="notes" class="w-full p-2 outline-none" rows="2" placeholder="Add Notes Here .. "></textarea></td>
+						</tr>
+					</tbody>
 				</table>
 			</div>
-			<div class="border border-gray-200 rounded-xl overflow-hidden text-sm mb-3 mt-5">
-				<table class="w-full  text-sm">
-					<thead class="bg-blue-50">
-						<tr>
-							<td class="!border-x !border-b font-semibold px-1 py-1 text-center" width="3%">#</td>
-							<td class="!border-x !border-b font-semibold px-1 py-1 text-center" width="5%">Qty</td>
-							<td class="!border-x !border-b font-semibold px-1 py-1" width="15%">Item Code</td>
-							<td class="!border-x !border-b font-semibold px-1 py-1 text-center" width="5%">UOM</td>
-							<td class="!border-x !border-b font-semibold px-1 py-1">Description</td>
-							<td class="!border-x !border-b font-semibold px-1 py-1" width="8%">WH Stock</td>
-							<td class="!border-x !border-b font-semibold px-1 py-1" width="3%">Date Needed</td>
-							<td class="!border-x !border-b font-semibold px-1 py-1" width="2%" align="center">
-								<button @click="addRow" class="bg-blue-600 p-1 rounded-full">
-									<PlusIcon class="size-4 text-white" />
-								</button>
-							</td>
-						</tr>
-					</thead>
 
-					<thead>
-						<tr v-for="(row, index) in rows" :key="row.id">
-							<td class="align-top !border-x !border-b px-1 text-center pt-1">
-							{{ index + 1 }}
-							</td>
-							<td class="align-top !border-x !border-b">
-								<input v-model="row.qty" class="outline-none w-full px-1 text-center pt-1" placeholder="00" type="number" />
-							</td>
-							<td class="align-top !border-x !border-b relative pt-1">
-								<div class="relative">
-									<input
-									v-model="row.searchQuery"
-									@input="onSearchInput(index)"
-									@focus="showDropdownIndex = index"
-									@blur="showDropdownIndex = null"
-									class="outline-none focus:outline-none border-none focus:ring-0 w-full px-1"
-									placeholder="Search Item Code / Name / Variant"
+			<div v-if="signatories.length" class="flex flex-wrap justify-center gap-y-6 pt-6">
+				<div v-for="(sig, sigIndex) in signatories" :key="sigIndex" class="px-2 text-center" :style="{ width: `${100 / signatoriesPerRow}%` }">
+					<div class="max-w-xs mx-auto text-left text-sm font-medium text-gray-700 mb-2">{{ sig.signatory_name }}:</div>
+					<div class="max-w-xs mx-auto">
+						<div class="h-9 flex items-end border-b border-gray-500 text-sm">
+							<div v-if="sigIndex === 0" class="w-full px-2 py-1">{{ currentUser?.employee_name || 'Loading...' }}</div>
+							<div v-else class="relative w-full">
+								<input
 									type="text"
-									/>
-									<!-- Dropdown -->
-									<ul v-if="showDropdownIndex === index" class="fixed z-50 bg-white border border-gray-300 w-64 max-h-40 overflow-y-auto shadow-lg rounded">
-										<li
-										v-for="(item, itemIndex) in filteredItems.filter(i =>
-											i.item_variants?.length &&
-											i.item_variants[0].variant_item_code?.trim()
-										)"
-										:key="item.id"
-										@mousedown.prevent="selectItem(index, item)"
-										class="px-2 py-1 hover:bg-blue-100 cursor-pointer text-sm"
-										>
-										<strong>{{ item.item_variants[0].variant_item_code }}</strong> —
-										{{ item.item_description }}
-										(PN: {{ item.item_variants[0].part_no }})
-										</li>
-										<!-- NO RESULTS -->
-										<li
-											v-if="noResults"
-											class="px-2 py-2 text-gray-400 italic text-sm"
-										>
-											No results found
-										</li>
-									</ul>
-								</div>
-							</td>
-							<td class="align-top !border-x !border-b">
-								<input v-model="row.uom" class="outline-none w-full text-center pt-1" readonly />
-							</td>
-							<td class="align-top !border-x !border-b pt-1">
-								<div v-if="row.itemCode" class="space-y-1 px-2 text-sm pb-4">
-									<!-- Item name + part number -->
-									<div class="font-semibold">
-										{{ row.itemName }}
-										<span v-if="row.pn" class="text-gray-600">
-										({{ row.pn }})
-										</span>
-									</div>
-									<!-- <div v-if="row.brand?.trim()" class="flex">
-										<span class="pr-2 w-20 text-gray-500">Brand:</span>
-										<span>{{ row.brand }}</span>
-									</div> -->
-
-									<div v-if="row.model?.trim()" class="flex">
-										<span class="pr-2 w-20 text-gray-500">Model:</span>
-										<span>{{ row.model }}</span>
-									</div>
-
-									<div v-if="row.size?.trim()" class="flex">
-										<span class="pr-2 w-20 text-gray-500">Size:</span>
-										<span>{{ row.size }}</span>
-									</div>
-
-									<div v-if="row.color?.trim()" class="flex">
-										<span class="pr-2 w-20 text-gray-500">Color:</span>
-										<span>{{ row.color }}</span>
-									</div>
-
-									<div v-if="row.material?.trim()" class="flex">
-										<span class="pr-2 w-20 text-gray-500">Material:</span>
-										<span>{{ row.material }}</span>
-									</div>
-
-									<div v-if="row.unit?.trim()" class="flex">
-										<span class="pr-2 w-20 text-gray-500">Unit:</span>
-										<span>{{ row.unit }}</span>
-									</div>
-
-									<div v-if="row.type?.trim()" class="flex">
-										<span class="pr-2 w-20 text-gray-500">Type:</span>
-										<span>{{ row.type }}</span>
-									</div>
-
-									<div class="flex">
-										<span class="pr-2 w-20 text-gray-500">Rating:</span>
-										<span>rating</span>
-									</div>
-
-									<div class="pt-2">
-										<div class="pr-2 w-full text-gray-500">Other Specs:</div>
-										<div>Specifications</div>
-									</div>
-
-									<!-- Brand suggestions -->
-									<div class="pt-2">
-										<div class="mb-1 flex items-center space-x-2">
-										
-										<h3 class="pr-2 w-full text-gray-500">Brands:</h3>
-										</div>
-
-										<div class="border rounded p-2 flex flex-wrap gap-2 min-h-[48px]" @click="$refs.brandInput.focus()">
-										<!-- Tags -->
-										<span
-											v-for="(brand, index) in brands"
-											:key="index"
-											class="bg-blue-100 text-blue-800 px-2 py-1 rounded flex items-center text-sm"
-										>
-											{{ brand }}
-											<button type="button" class="ml-1 text-blue-500 hover:text-red-500" @click="removeBrand(index)">
-											&times;
-											</button>
-										</span>
-
-										<!-- Input -->
-										<input
-											ref="brandInput"
-											v-model="newBrand"
-											@keydown.enter.prevent="addBrand"
-											@keydown="checkComma($event)"
-											placeholder="Type and press enter"
-											class="flex-1 min-w-[120px] outline-none focus:outline-none focus:ring-0 text-sm"
-										/>
-										</div>
-
-										<!-- Optional: Delete All -->
-										<div class="mt-2 flex justify-between items-center text-sm text-gray-500">
-											<!-- <span>{{ 3 - brands.length }} brands remaining</span> -->
-											<!-- <button
-												type="button"
-												class="bg-red-500 text-white px-2 py-1 rounded hover:bg-red-600"
-												@click="deleteAll"
-											>
-												Delete All
-											</button> -->
-										</div>
-									</div>
-
-									<!-- Image section -->
-									<div class="mt-2">
-										<span class="text-gray-500">Images:</span>
-
-										<!-- Example images (static) -->
-										<div class="mt-1">
-											<p class="mt-1 text-sm text-gray-500">
-												Do you want to update the images?
-											</p>
-
-											<!-- Yes / No buttons -->
-											<div class="flex gap-2 mt-1 mb-2">
-												<button
-												class="px-3 py-1 bg-blue-600 text-white rounded hover:bg-blue-700"
-												@click="onYes"
-												>
-												Yes
-												</button>
-												<button
-												class="px-3 py-1 bg-gray-300 text-gray-700 rounded hover:bg-gray-400"
-												@click="onNo"
-												>
-												No
-												</button>
-											</div>
-
-											<div class="flex gap-2">
-											<img src="https://via.placeholder.com/80" class="w-36 h-36 object-cover border rounded" />
-											<img src="https://via.placeholder.com/80" class="w-36 h-36 object-cover border rounded" />
-											<img src="https://via.placeholder.com/80" class="w-36 h-36 object-cover border rounded" />
-											</div>
-
-											<p class="mt-1 text-sm text-gray-500">
-											Do you want to update the images?
-											</p>
-											<label class="flex flex-col mt-1 cursor-pointer text-blue-600 hover:underline">
-											Update Images:
-											<input type="file" class="mt-1" multiple />
-											</label>
-										</div>
-
-										<!-- If there are no images (static example) -->
-										<div class="mt-1">
-											<p class="italic text-gray-400">No images available for this item.</p>
-											<label class="flex flex-col mt-1 cursor-pointer text-blue-600 hover:underline">
-											Add Image:
-											<input type="file" class="mt-1" />
-											</label>
-										</div>
-										</div>
-
-								</div>
-								<!-- Default blank state -->
-								<div v-else class="text-gray-400 italic px-2 py-2">
-									Select an Item Code to view specs
-								</div>
-							</td>	
-							<td class="align-top !border-x !border-b px-1 pt-1">
-								<input v-model="row.whStock" type="text" class="outline-none w-full" placeholder="" />
-							</td>
-							<td class="align-top !border-x !border-b px-1 pt-1">
-								<input v-model="row.dateNeeded" type="date" class="outline-none w-full" />
-							</td>
-							<td class="align-top !border-x !border-b px-1 pt-1">
-								<!-- DELETE BUTTON -->
-								<button @click="removeRow(index)" class="bg-red-600 p-1 rounded-full">
-									<XMarkIcon class="size-4 text-white" />
-								</button>
-							</td>
-						</tr>
-						<tr>
-							<td class="p-0" colspan="8">
-								<textarea v-model="notes" class="m-0 w-full p-2 outline-none" rows="3" placeholder="Add Notes Here .. "></textarea>
-							</td>
-						</tr>
-					</thead>
-
-				</table>
-			</div>
-			<div class="px-0 py-1">
-				<span class="text-sm text-gray-500">Signatories:</span>
-				<div class="grid grid-cols-3 gap-3 pb-2">
-
-					<!-- Signatory Name -->
-					<input 
-					type="text" 
-					value="Prepared by:"
-					class="border rounded px-2 py-1 text-sm text-gray-500"
-					>
-
-					<!-- Employee Select -->
-					<select class="border rounded px-2 py-1 text-sm text-gray-500">
-					<option selected>Juan Dela Cruz</option>
-					<option>Maria Santos</option>
-					<option>Mark Billones</option>
-					</select>
-
-					<!-- Position -->
-					<input 
-					type="text" 
-					placeholder="Position"
-					class="border rounded px-2 py-1 text-sm text-gray-500"
-					>
-
-				</div>
-				<div class="grid grid-cols-3 gap-3 pb-2">
-
-					<!-- Signatory Name -->
-					<input 
-					type="text" 
-					value="Check By:"
-					class="border rounded px-2 py-1 text-sm text-gray-500"
-					>
-
-					<!-- Employee Select -->
-					<select class="border rounded px-2 py-1 text-sm text-gray-500">
-					<option selected>Juan Dela Cruz</option>
-					<option>Maria Santos</option>
-					<option>Mark Billones</option>
-					</select>
-
-					<!-- Position -->
-					<input 
-					type="text" 
-					placeholder="Position"
-					class="border rounded px-2 py-1 text-sm text-gray-500"
-					>
-
-				</div>
-			</div>
-
-			<div v-if="selectedCompany === 'CENPRI' && selectedPurchase === 'Bago'" class="border-b border-x px-16 py-5">
-				<table class="w-full  text-sm">
-					<thead>
-						<tr>
-							<td width="10%">Prepared By:</td>
-							<td class="border-b">
-								<select name="" class="outline-none w-full px-1 font-semibold" id="">
-									<option value="">Select Employee</option>
-									<option value=""></option>
-									<option value=""></option>
-								</select>
-							</td>
-							<td width="5%"></td>
-							<td width="20%">Specifications Verified By:</td>
-							<td class="border-b">
-								<select name="" class="outline-none w-full px-1 font-semibold" id="">
-									<option value="">Select Employee</option>
-									<option value=""></option>
-									<option value=""></option>
-								</select>
-							</td>
-						</tr>
-						<tr>
-							<td width=""></td>
-							<td><input type="text" class="outline-none w-full mb-3 px-2" value="Position"></td>
-							<td></td>
-							<td width=""></td>
-							<td><input type="text" class="outline-none w-full mb-3 px-2" value="Position"></td>
-						</tr>
-
-						<tr>
-							<td width="10%">WH Check By:</td>
-							<td class="border-b">
-								<select name="" class="outline-none w-full px-1 font-semibold" id="">
-									<option value="">Select Employee</option>
-									<option value=""></option>
-									<option value=""></option>
-								</select>
-							</td>
-							<td width="5%"></td>
-							<td width="20%">Recommending Approval:</td>
-							<td class="border-b">
-								<select name="" class="outline-none w-full px-1 font-semibold" id="">
-									<option value="">Select Employee</option>
-									<option value=""></option>
-									<option value=""></option>
-								</select>
-							</td>
-						</tr>
-						<tr>
-							<td width=""></td>
-							<td><input type="text" class="outline-none w-full mb-3 px-2" value="Position"></td>
-							<td></td>
-							<td width=""></td>
-							<td><input type="text" class="outline-none w-full mb-3 px-2" value="Position"></td>
-						</tr>
-
-						<tr>
-							<td width="10%"></td>
-							<td class=""></td>
-							<td></td>
-							<td>Approved By:</td>
-							<td class="border-b">
-								<select name="" class="outline-none w-full px-1 font-semibold" id="">
-									<option value="">Select Employee</option>
-									<option value=""></option>
-									<option value=""></option>
-								</select>
-							</td>
-						</tr>
-						<tr>
-							<td width=""></td>
-							<td></td>
-							<td></td>
-							<td width=""></td>
-							<td><input type="text" class="outline-none w-full mb-3 px-2" value="Position"></td>
-						</tr>
-					</thead>
-				</table>
-			</div>
-			<div v-if="selectedCompany === 'CENPRI' && selectedPurchase === 'Bacolod'" class="border-b border-x pl-4 pr-12 py-5">
-				<div class="grid grid-cols-2 gap-x-6 gap-y-4 mt-0">
-					<div class="flex items-start">
-						<div class="w-40 text-sm font-medium text-gray-700 pt-1 pr-4 text-right">
-						Prepared By:
+									:value="openSig === sigIndex ? sigSearch : employee(sig)?.employee_name ?? ''"
+									:placeholder="employee(sig)?.employee_name || 'Select Employee'"
+									@focus="openSig = sigIndex; sigSearch = ''" @input="sigSearch = $event.target.value" @blur="openSig = null"
+									class="w-full bg-transparent border-none outline-none focus:ring-0 focus:!shadow-none px-2 py-1 text-center"
+								/>
+								<ul v-if="openSig === sigIndex" class="absolute left-0 right-0 top-full z-50 max-h-40 overflow-y-auto bg-white border rounded shadow-lg">
+									<li v-for="emp in searchEmployees(sig)" :key="emp.id" @mousedown.prevent="pickEmployee(sig, emp, $event)" class="px-2 py-1 cursor-pointer hover:bg-gray-100">{{ emp.employee_name }}</li>
+									<li v-if="!searchEmployees(sig).length" class="px-2 py-1 text-gray-400 italic">No results found</li>
+								</ul>
+							</div>
 						</div>
-						<div class="flex-1">
-						<select class="w-full text-sm border-b outline-none px-2 py-1">
-							<option value="">Select Employee</option>
-							<option>John Doe</option>
-							<option>Jane Smith</option>
-						</select>
-						<input
-							type="text"
-							placeholder="Position"
-							class="w-full mt-1 text-sm px-2 py-1 outline-none"
-						/>
-						</div>
-					</div>
-
-					<div class="flex items-start">
-						<div class="w-40 text-sm font-medium text-gray-700 pt-1 pr-4 text-right">
-						Reviewed By:
-						</div>
-						<div class="flex-1">
-						<select class="w-full text-sm border-b outline-none px-2 py-1">
-							<option value="">Select Employee</option>
-						</select>
-						<input
-							type="text"
-							placeholder="Position"
-							class="w-full mt-1 text-sm px-2 py-1 outline-none"
-						/>
-						</div>
-					</div>
-
-					<div class="flex items-start">
-						<div class="w-40 text-sm font-medium text-gray-700 pt-1 pr-4 text-right">
-						Reviewed By:
-						</div>
-						<div class="flex-1">
-						<select class="w-full text-sm border-b outline-none px-2 py-1">
-							<option value="">Select Employee</option>
-						</select>
-						<input
-							type="text"
-							placeholder="Position"
-							class="w-full mt-1 text-sm px-2 py-1 outline-none"
-						/>
-						</div>
-					</div>
-
-					<div class="flex items-start">
-						<div class="w-40 text-sm font-medium text-gray-700 pt-1 pr-4 text-right">
-						Reviewed By:
-						</div>
-						<div class="flex-1">
-						<select class="w-full text-sm border-b outline-none px-2 py-1">
-							<option value="">Select Employee</option>
-						</select>
-						<input
-							type="text"
-							placeholder="Position"
-							class="w-full mt-1 text-sm px-2 py-1 outline-none"
-						/>
-						</div>
-					</div>
-					
-					<div class="flex items-start">
-						<div class="w-40 text-sm font-medium text-gray-700 pt-1 pr-4 text-right">
-						Reviewed and Checked By:
-						</div>
-						<div class="flex-1">
-						<select class="w-full text-sm border-b outline-none px-2 py-1">
-							<option value="">Select Employee</option>
-						</select>
-						<input
-							type="text"
-							placeholder="Position"
-							class="w-full mt-1 text-sm px-2 py-1 outline-none"
-						/>
-						</div>
-					</div>
-
-					<div class="flex items-start">
-						<div class="w-40 text-sm font-medium text-gray-700 pt-1 pr-4 text-right">
-						Approved By:
-						</div>
-						<div class="flex-1">
-						<select class="w-full text-sm border-b outline-none px-2 py-1">
-							<option value="">Select Employee</option>
-						</select>
-						<input
-							type="text"
-							placeholder="Position"
-							class="w-full mt-1 text-sm px-2 py-1 outline-none"
-						/>
-						</div>
+						<div class="px-2 text-xs text-gray-500">{{ employee(sig)?.position || 'Position' }}</div>
 					</div>
 				</div>
-				
 			</div>
-			
-			<div class="mt-4 flex justify-end flex-wrap gap-2">
-				<!-- Instead of <a>, we use buttons that trigger modal -->
-				<!-- <a class="inline-flex items-center rounded-lg px-4 py-3 text-sm font-medium text-lg border border-blue-300 text-blue-900 hover:bg-blue-100">
-					Save as Draft
-				</a> -->
+
+			<div class="mt-2 flex justify-end gap-2">
 				<button
-					@click="saveAndProceed"
-					:disabled="rows.length === 0 || rows.every(row => !row.itemCode)" 
-					class="rounded-lg px-4 py-3 text-sm font-medium text-lg shadow-sm bg-blue-600 text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/50 w-36 "
-				>Proceed</button>
+					v-if="prStatus !== 'Saved'"
+					type="button" @click="saveDraft" :disabled="!canDraft || !!saving"
+					class="rounded-lg px-4 py-2 text-sm font-medium bg-yellow-400 text-gray-900 hover:bg-yellow-500 w-36 disabled:opacity-50 disabled:cursor-not-allowed"
+				>{{ saving === 'Draft' ? 'Saving...' : 'Save as Draft' }}</button>
+				<button
+					type="button" @click="proceed" :disabled="!canProceed || !!saving"
+					class="rounded-lg px-4 py-2 text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 w-36 disabled:opacity-50 disabled:cursor-not-allowed"
+				>{{ saving === 'Saved' ? 'Saving...' : (prStatus === 'Saved' ? 'Save changes' : 'Proceed') }}</button>
 			</div>
 		</pageCard>
+
+		<Teleport to="body">
+			<div
+				v-if="search.row !== null && search.status !== 'idle'"
+				class="fixed z-[70] overflow-y-auto bg-white border border-gray-300 rounded shadow-lg text-sm"
+				:style="{ top: search.top + 'px', left: search.left + 'px', width: search.width + 'px', maxHeight: search.maxHeight + 'px' }"
+			>
+				<ul v-if="search.results.length">
+					<li
+						v-for="(v, i) in search.results" :key="v.variant_id"
+						@mousedown.prevent="selectVariant(search.row, v)" @mouseenter="search.active = i"
+						class="px-3 py-1.5 border-b cursor-pointer"
+						:class="{ 'opacity-50 !cursor-not-allowed': isUsed(v.variant_id, search.row), 'bg-blue-50': i === search.active }"
+					>
+						<div class="flex justify-between gap-2">
+							<strong>{{ v.variant_item_code || v.item_code }}</strong>
+							<span v-if="isUsed(v.variant_id, search.row)" class="text-xs text-gray-400">Already added</span>
+						</div>
+						<div class="text-gray-700">{{ v.item_description }}</div>
+						<div class="text-xs text-gray-500">{{ resultDetails(v) }}</div>
+					</li>
+				</ul>
+				<div v-else class="px-3 py-2 text-gray-400 italic">{{ search.status === 'loading' ? 'Searching...' : 'No results found' }}</div>
+			</div>
+
+			<div v-if="askUpdate" class="fixed inset-0 z-[75] bg-black/50 flex items-center justify-center p-4" @click.self="askUpdate = false">
+				<div role="dialog" aria-modal="true" class="bg-white rounded-2xl shadow-2xl w-full max-w-lg text-sm overflow-hidden">
+					<div class="flex gap-3 p-5 border-b">
+						<div class="size-10 shrink-0 rounded-full bg-blue-100 flex items-center justify-center"><PhotoIcon class="size-5 text-blue-700" /></div>
+						<div>
+							<h3 class="text-base font-bold">Update item photos too?</h3>
+							<p class="text-gray-500">You changed photos on {{ changedRows.length }} item(s).</p>
+						</div>
+					</div>
+					<div class="max-h-[45vh] overflow-y-auto px-5 divide-y">
+						<div v-for="row in changedRows" :key="row.id" class="py-3">
+							<p class="font-semibold mb-2">{{ row.itemName }}</p>
+							<div class="flex flex-wrap gap-4">
+								<template v-for="(photo, p) in row.images" :key="p">
+									<div v-if="photoState(photo)" class="text-center">
+										<div class="flex items-center gap-1">
+											<img v-if="photo.original" :src="photo.original" class="size-14 object-cover rounded border opacity-50" />
+											<ChevronRightIcon v-if="photo.original" class="size-4 text-gray-400" />
+											<img v-if="photo.url" :src="photo.url" class="size-14 object-cover rounded border" />
+											<div v-else class="size-14 rounded border border-dashed flex items-center justify-center"><TrashIcon class="size-5 text-red-500" /></div>
+										</div>
+										<span class="inline-block mt-1 rounded px-1.5 text-[10px] text-white" :class="badge(photo)">{{ photoState(photo) }}</span>
+									</div>
+								</template>
+							</div>
+						</div>
+					</div>
+					<div class="bg-gray-50 border-t p-4">
+						<p class="text-xs text-gray-500 mb-3">“PR and item” also changes these photos in the item masterfile. “PR only” leaves the masterfile as it is.</p>
+						<div class="flex flex-wrap justify-end gap-2">
+							<button type="button" @click="askUpdate = false" class="mr-auto px-3 py-2 text-gray-600">Cancel</button>
+							<button type="button" @click="saveAndProceed(false)" class="px-4 py-2 rounded-lg border bg-white hover:bg-gray-100">PR only</button>
+							<button type="button" @click="saveAndProceed(true)" class="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700">PR and item</button>
+						</div>
+					</div>
+				</div>
+			</div>
+
+			<div v-if="viewer.photos.length" class="fixed inset-0 z-[80] bg-black/85 flex flex-col items-center justify-center gap-3 p-4 text-white" @click.self="viewer.photos = []">
+				<button type="button" aria-label="Close" class="absolute top-4 right-4" @click="viewer.photos = []"><XMarkIcon class="size-7" /></button>
+				<img :src="viewer.photos[viewer.index]" class="max-w-full max-h-[75vh] rounded" />
+				<div class="flex items-center gap-4 text-sm">
+					<button v-if="viewer.photos.length > 1" type="button" aria-label="Previous photo" @click="stepPhoto(-1)"><ChevronLeftIcon class="size-7" /></button>
+					<span>{{ viewer.title }} ({{ viewer.index + 1 }} of {{ viewer.photos.length }})</span>
+					<button v-if="viewer.photos.length > 1" type="button" aria-label="Next photo" @click="stepPhoto(1)"><ChevronRightIcon class="size-7" /></button>
+				</div>
+			</div>
+		</Teleport>
 	</navigation>
 </template>
 
 <style scoped>
-/* Add component-specific styles here if needed */
+.pr-head :deep(*) {
+	box-shadow: none !important;
+}
 </style>

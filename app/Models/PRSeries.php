@@ -10,8 +10,9 @@ class PRSeries extends Model
     use HasFactory;
     protected $table = 'pr_series';
     protected $fillable = [
-        'year',
         'series',
-        'company_code',
+        'year',
+        'company_id',
+        'company_location_id',
     ];
 }

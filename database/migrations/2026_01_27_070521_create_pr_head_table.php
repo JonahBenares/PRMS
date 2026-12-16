@@ -13,24 +13,24 @@ return new class extends Migration
     {
         Schema::create('pr_head', function (Blueprint $table) {
             $table->id();
+            $table->string('pr_no')->nullable();
             $table->integer('company_id')->default(0);
             $table->string('company_name')->nullable();
-            $table->string('pr_no')->nullable();
-            $table->integer('location_id')->default(0);
-            $table->string('location_name')->nullable();
-            $table->string('date_prepared')->nullable();
+            $table->integer('company_location_id')->default(0);
+            $table->string('company_location_name')->nullable();
             $table->integer('department_id')->default(0);
             $table->string('department_name')->nullable();
             $table->string('department_code')->nullable();
+            $table->string('date_prepared')->nullable();
             $table->integer('requestor_id')->default(0);
             $table->string('requestor_name')->nullable();
-            $table->integer('urgency_id')->default(0);
-            $table->string('urgency_name')->nullable();
             $table->integer('purpose_id')->default(0);
             $table->string('purpose_name')->nullable();
             $table->integer('enduse_id')->default(0);
             $table->string('enduse_name')->nullable();
-            $table->string('notes')->nullable();
+            $table->integer('qualifier_id')->default(0);
+            $table->string('qualifier_name')->nullable();
+            $table->text('notes')->nullable();
             $table->integer('user_id')->default(0);
             $table->string('status')->nullable();
             $table->timestamps();

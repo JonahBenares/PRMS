@@ -25,6 +25,11 @@ class DatabaseSeeder extends Seeder
             CategorySeeder::class,
             SubCategorySeeder::class,
             ItemSeeder::class,
+            EnduseSeeder::class,
+            PurposeSeeder::class,
+            CompanySeeder::class,
+            SignatorySeeder::class,
+            QualifierSeeder::class,
         ]);
     }
 }

@@ -152,23 +152,22 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
     // PURCHASE REQUESTS
     Route::get('/prs', [PRController::class, 'index']);
 
-    // Existing paths retained
-    Route::get('/api/companies', [PRController::class, 'getCompaniesWithLocations']);
-    Route::get('/api/departments', [PRController::class, 'getDepartments']);
-    Route::get('/api/employees', [PRController::class, 'getEmployees']);
-    Route::get('/urgencies', [PRController::class, 'getUrgencies']);
+    // PR form dropdowns
+    Route::get('/pr-companies',    [PRController::class, 'getCompaniesWithLocations']);
+    Route::get('/pr-departments',  [PRController::class, 'getDepartments']);
+    Route::get('/pr-employees',    [PRController::class, 'getEmployees']);
+    Route::get('/pr-urgencies',    [PRController::class, 'getUrgencies']);
+    Route::get('/pr-purposes',     [PRController::class, 'getPurposes']);
+    Route::get('/pr-enduses',      [PRController::class, 'getEnduses']);
+    Route::get('/pr-current-user', [PRController::class, 'getCurrentUser']);
 
-    // Renamed to avoid duplicate /purposes GET route
-    Route::get('/pr-purposes', [PRController::class, 'getPurposes']);
-
-    Route::get('/pr-enduses', [PRController::class, 'getEnduses']);
-
-    Route::get('/next-pr-series', [PRController::class, 'getNextPRSeries']);
+    // PR number, signatories, item search
+    Route::get('/pr-next-series',  [PRController::class, 'getNextPRSeries']);
+    Route::get('/pr-signatories',  [PRController::class, 'getSignatories']);
+    Route::get('/pr-item-search',  [PRController::class, 'searchItemVariants']);
 
     Route::post('/pr/save', [PRController::class, 'savePR']);
-    Route::get('/pr/{id}', [PRController::class, 'get_pr']);
-
-    // Renamed to avoid duplicate /items/{id} GET route
-    Route::get('/pr-items/{item}', [PRController::class, 'show']);
+    Route::get('/pr/{id}/export', [PRController::class, 'exportPR']);
+    Route::get('/pr/{id}',  [PRController::class, 'get_pr']);
 
 });

@@ -13,9 +13,10 @@ return new class extends Migration
     {
         Schema::create('pr_series', function (Blueprint $table) {
             $table->id();
-            $table->string('year')->nullable();
             $table->string('series')->nullable();
-            $table->string('company_code')->nullable();
+            $table->string('year')->nullable();
+            $table->integer('company_id')->default(0);
+            $table->integer('company_location_id')->default(0);
             $table->timestamps();
         });
     }

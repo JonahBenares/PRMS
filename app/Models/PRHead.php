@@ -10,34 +10,40 @@ class PRHead extends Model
     use HasFactory;
     protected $table = 'pr_head';
     protected $fillable = [
+        'pr_no',
         'company_id',
         'company_name',
-        'pr_no',
-        'location_id',
-        'location_name',
-        'date_prepared',
+        'company_location_id',
+        'company_location_name',
         'department_id',
         'department_name',
         'department_code',
+        'date_prepared',
         'requestor_id',
         'requestor_name',
-        'urgency_id',
-        'urgency_name',
         'purpose_id',
         'purpose_name',
         'enduse_id',
         'enduse_name',
+        'qualifier_id',
+        'qualifier_name',
         'notes',
-        'status',
         'user_id',
+        'status',
     ];
-
-    public function pr_items(){
-        return $this->hasMany(PRItems::class, 'pr_head_id');
-    }
 
     public function company()
     {
         return $this->belongsTo(Company::class, 'company_id');
+    }
+
+    public function pr_items()
+    {
+        return $this->hasMany(PRItems::class, 'pr_head_id');
+    }
+
+    public function pr_signatories()
+    {
+        return $this->hasMany(PRSignatory::class, 'pr_head_id')->orderBy('order_no');
     }
 }

@@ -14,13 +14,25 @@ return new class extends Migration
         Schema::create('pr_items', function (Blueprint $table) {
             $table->id();
             $table->integer('pr_head_id')->default(0);
-            $table->string('qty')->nullable();
-            $table->string('item_variant_code')->nullable();
+            $table->integer('item_id')->default(0);
             $table->integer('item_variant_id')->default(0);
+            $table->text('item_description')->nullable();
+            $table->string('qty')->nullable();
             $table->string('uom')->nullable();
-            $table->string('description')->nullable();
+            $table->string('type')->nullable();
+            $table->string('model')->nullable();
+            $table->string('part_no')->nullable();
+            $table->string('size')->nullable();
+            $table->string('color')->nullable();
+            $table->string('material')->nullable();
+            $table->string('rating')->nullable();
+            $table->text('other_specs')->nullable();
+            $table->text('other_description')->nullable();
             $table->integer('wh_stocks')->default(0);
             $table->string('date_needed')->nullable();
+            $table->string('img1')->nullable();
+            $table->string('img2')->nullable();
+            $table->string('img3')->nullable();
             $table->timestamps();
         });
     }

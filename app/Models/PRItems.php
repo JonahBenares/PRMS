@@ -12,15 +12,28 @@ class PRItems extends Model
     protected $fillable = [
         'pr_head_id',
         'qty',
-        'item_variant_code',
+        'item_id',
         'item_variant_id',
+        'item_description',
         'uom',
-        'description',
+        'type',
+        'model',
+        'part_no',
+        'size',
+        'color',
+        'material',
+        'rating',
+        'other_specs',
+        'other_description',
         'wh_stocks',
         'date_needed',
+        'img1',
+        'img2',
+        'img3',
     ];
 
-    public function pr_head(){
-        return $this->belongsTo(PRHead::class, 'pr_head_id');
+    public function pr_head()
+    {
+        return $this->belongsTo(PrHead::class, 'pr_head_id');
     }
 }
