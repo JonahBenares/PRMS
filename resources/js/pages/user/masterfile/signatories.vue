@@ -25,16 +25,12 @@ const locations = computed(() =>
 // list + Add button only show when BOTH are selected
 const isReady = computed(() => !!selectedCompany.value && !!selectedLocation.value)
 
-// -------------------
-// HELPERS
-// -------------------
 const normalize = (str) => (str || '').trim().toLowerCase()
 
 // -------------------
 // ROLES (the logged-in user comes from /api/user, same as Employees.vue)
 //   Admin      -> all features
 //   Power User -> view + ADD employees to an existing signatory
-//                 (can't remove employees, edit name/order/default, reorder, add or delete a signatory)
 //   anyone else -> view only
 // The server enforces the same rules, this only hides what the user can't do.
 // -------------------
@@ -53,11 +49,8 @@ const getCurrentUser = async () => {
 const role = computed(() => normalize(currentUser.value?.role))
 const isAdmin = computed(() => role.value === 'admin')
 const isPowerUser = computed(() => role.value === 'power user')
-
-// can open the edit modal (a Power User only gets "add employees" in it)
 const canEdit = computed(() => isAdmin.value || isPowerUser.value)
 
-// role badge next to the title (updates live with the role)
 const roleLabel = computed(() => isAdmin.value ? 'Admin' : isPowerUser.value ? 'Power User' : 'View only')
 const roleBadgeClass = computed(() =>
     isAdmin.value ? 'bg-purple-50 text-purple-700 ring-purple-200'
@@ -65,8 +58,7 @@ const roleBadgeClass = computed(() =>
         : 'bg-blue-50 text-blue-700 ring-blue-200'
 )
 
-// REAL-TIME ROLE CHECK: the role is re-read from /api/user every 30 seconds and whenever the
-// tab gets focus again, so a role change by an Admin shows up without reloading the page.
+// REAL-TIME ROLE CHECK: every 30 seconds and whenever the tab gets focus again
 const ROLE_CHECK_MS = 30000
 let roleTimer = null
 const onVisibility = () => { if (document.visibilityState === 'visible') getCurrentUser() }
@@ -154,17 +146,17 @@ onBeforeUnmount(() => {
 watch(selectedCompany, () => { selectedLocation.value = '' })
 watch(selectedLocation, fetchData)
 
+// -------------------
+// EMPLOYEE / DEFAULT HELPERS (a signatory can have more than one default)
+// -------------------
 const employeeName = (id) => employees.value.find(e => e.id === id)?.employee_name ?? '—'
 const assignedIds = (signatory) => signatory.employees.map(e => e.id)
 const isDefault = (emp) => Number(emp.pivot.default) === 1
-const defaultEmployee = (signatory) => signatory.employees.find(isDefault)
-const defaultId = (signatory) => defaultEmployee(signatory)?.id ?? null
-const shownEmployee = (signatory) => defaultEmployee(signatory) ?? signatory.employees[0]
+const defaultEmployees = (signatory) => signatory.employees.filter(isDefault)
+const defaultIds = (signatory) => defaultEmployees(signatory).map(e => e.id)
 const employeeLabel = (emp) => `${emp.employee_name}${isDefault(emp) ? ' (Default)' : ''}`
 
-// List display: one "Employees" column that previews the dropdown shown when a PR is created.
-// The default employee is preselected and the options are only the employees added to this signatory.
-// (Preview only - options can be searched but not selected.)
+// Preview of the PR dropdown: defaults first, then the rest by name (search only, no selecting)
 const previewOptions = (signatory) =>
     [...signatory.employees].sort((a, b) =>
         Number(isDefault(b)) - Number(isDefault(a)) || a.employee_name.localeCompare(b.employee_name)
@@ -247,7 +239,7 @@ const duplicateOrders = computed(() => {
 const hasOrderProblem = computed(() => missingOrders.value.length > 0 || duplicateOrders.value.length > 0)
 
 // -------------------
-// REORDER (Admin only; only while "Edit Order" is on, saved with the Save Order button)
+// REORDER (Admin only)
 // -------------------
 const isReordering = ref(false)
 const isSavingOrder = ref(false)
@@ -256,13 +248,9 @@ const draftList = ref([])
 const dragIndex = ref(null)
 const overIndex = ref(null)
 
-// rows shown in the table: the draft while reordering, otherwise the saved list
 const displayList = computed(() => isReordering.value ? draftList.value : signatories.value)
-
-// table columns: order, signatory, employees (+ drag handle while reordering, + actions when allowed)
 const columnCount = computed(() => 3 + (canEdit.value ? 1 : 0) + (isReordering.value ? 1 : 0))
 
-// true when the draft differs from what is saved (or the saved numbers need renumbering)
 const hasOrderChanges = computed(() =>
     draftList.value.some((s, i) =>
         signatories.value[i]?.id !== s.id || Number(signatories.value[i]?.order_no) !== i + 1
@@ -343,7 +331,9 @@ const onDrop = (i) => {
     onDragEnd()
 }
 
-// Modal states
+// -------------------
+// MODAL STATE
+// -------------------
 const showModal = ref(false);
 const isEdit = ref(false);
 const newEmployeeIds = ref([]);
@@ -354,16 +344,16 @@ const modalSignatory = reactive({
     signatory_name: "",
     order_no: 1,
     employee_ids: [],
-    default_employee_id: null
+    default_employee_ids: []
 });
-const errors = reactive({ signatory_name: "", order_no: "", employee_ids: "", default_employee_id: "" });
+const errors = reactive({ signatory_name: "", order_no: "", employee_ids: "", default_employee_ids: "" });
 
 // Power User editing: only "add employees" is allowed (name, order, default and removals are locked)
 const limitedEdit = computed(() => isEdit.value && !isAdmin.value)
 const canRemoveEmployee = (id) => isAdmin.value || !originalEmployeeIds.value.includes(id)
 
 const clearErrors = () => {
-    Object.assign(errors, { signatory_name: "", order_no: "", employee_ids: "", default_employee_id: "" })
+    Object.assign(errors, { signatory_name: "", order_no: "", employee_ids: "", default_employee_ids: "" })
     permissionError.value = ''
 }
 
@@ -381,9 +371,10 @@ watch(() => modalSignatory.order_no, (val) => {
     errors.order_no = getOrderError(val, modalSignatory.id)
 })
 
-// -------------------
-// CAN-SAVE (drives the Save button's disabled state in real time)
-// -------------------
+watch(() => modalSignatory.default_employee_ids.length, (count) => {
+    if (count) errors.default_employee_ids = ''
+})
+
 const canSave = computed(() => {
     if (isSaving.value) return false
 
@@ -391,7 +382,7 @@ const canSave = computed(() => {
 
     return !!name
         && modalSignatory.employee_ids.length > 0
-        && !!modalSignatory.default_employee_id
+        && modalSignatory.default_employee_ids.length > 0
         && !errors.signatory_name
         && !errors.order_no
 })
@@ -399,10 +390,16 @@ const canSave = computed(() => {
 // -------------------
 // EMPLOYEES IN MODAL
 // -------------------
-// employees not yet assigned -> "Add More Employees" dropdown
 const availableEmployees = computed(() =>
     employees.value.filter(e => !modalSignatory.employee_ids.includes(e.id))
 )
+
+// nothing marked as default yet -> the first one is
+const ensureDefault = () => {
+    if (!modalSignatory.default_employee_ids.length && modalSignatory.employee_ids.length) {
+        modalSignatory.default_employee_ids = [modalSignatory.employee_ids[0]]
+    }
+}
 
 // add every employee picked in the dropdown at the same time
 const addEmployees = () => {
@@ -410,9 +407,9 @@ const addEmployees = () => {
         if (!modalSignatory.employee_ids.includes(id)) modalSignatory.employee_ids.push(id)
     })
 
-    if (!modalSignatory.default_employee_id) modalSignatory.default_employee_id = modalSignatory.employee_ids[0] ?? null // first one = default
+    ensureDefault()
     errors.employee_ids = ''
-    errors.default_employee_id = ''
+    errors.default_employee_ids = ''
     newEmployeeIds.value = []
 }
 
@@ -420,9 +417,8 @@ const removeEmployee = (id) => {
     if (!canRemoveEmployee(id)) return
 
     modalSignatory.employee_ids = modalSignatory.employee_ids.filter(x => x !== id)
-    if (modalSignatory.default_employee_id === id) {
-        modalSignatory.default_employee_id = modalSignatory.employee_ids[0] ?? null
-    }
+    modalSignatory.default_employee_ids = modalSignatory.default_employee_ids.filter(x => x !== id)
+    ensureDefault()
 }
 
 // -------------------
@@ -437,7 +433,7 @@ const openAddModal = () => {
         signatory_name: "",
         order_no: signatories.value.length + 1,
         employee_ids: [],
-        default_employee_id: null
+        default_employee_ids: []
     });
     originalEmployeeIds.value = [];
     newEmployeeIds.value = [];
@@ -454,7 +450,7 @@ const openEditModal = (signatory) => {
         signatory_name: signatory.signatory_name,
         order_no: signatory.order_no,
         employee_ids: assignedIds(signatory),
-        default_employee_id: defaultId(signatory)
+        default_employee_ids: defaultIds(signatory)
     });
     originalEmployeeIds.value = assignedIds(signatory);
     newEmployeeIds.value = [];
@@ -484,8 +480,8 @@ const saveSignatory = async () => {
         return
     }
 
-    if (!modalSignatory.default_employee_id) {
-        errors.default_employee_id = "Select a default employee."
+    if (!modalSignatory.default_employee_ids.length) {
+        errors.default_employee_ids = "Select at least one default employee."
         return
     }
 
@@ -501,7 +497,7 @@ const saveSignatory = async () => {
         signatory_name,
         order_no: Number(modalSignatory.order_no),
         employee_ids: modalSignatory.employee_ids,
-        default_employee_id: modalSignatory.default_employee_id
+        default_employee_ids: modalSignatory.default_employee_ids
     }
 
     try {
@@ -524,7 +520,8 @@ const saveSignatory = async () => {
             const backendErrors = err.response.data.errors || {}
 
             Object.keys(backendErrors).forEach(key => {
-                if (key in errors) errors[key] = backendErrors[key][0] // first message only
+                const field = key.split('.')[0] // default_employee_ids.0 -> default_employee_ids
+                if (field in errors) errors[field] = backendErrors[key][0]
             })
 
             // Server says duplicate but local list was stale -> refresh
@@ -750,13 +747,27 @@ const deleteSignatory = async (signatory) => {
                                                     @click="toggleDropdown(signatory, $event)"
                                                     :disabled="isReordering"
                                                     title="Preview of the dropdown shown when creating a PR"
-                                                    class="group inline-flex items-center gap-2 min-w-[13rem] max-w-[18rem]
+                                                    class="group inline-flex items-center gap-2 min-w-[13rem] max-w-[24rem]
                                                            pl-2 pr-2 py-1.5 rounded-lg text-sm font-medium text-gray-700
                                                            hover:bg-gray-100 transition
                                                            disabled:cursor-default disabled:hover:bg-transparent"
                                                     :class="openDropdownId === signatory.id ? 'bg-gray-100' : ''"
                                                 >
-                                                    <span class="truncate">{{ employeeLabel(shownEmployee(signatory)) }}</span>
+                                                    <span class="flex flex-col items-start gap-1 text-left">
+                                                        <span
+                                                            v-for="emp in defaultEmployees(signatory)"
+                                                            :key="emp.id"
+                                                            class="inline-flex items-center gap-2 whitespace-nowrap"
+                                                        >
+                                                            {{ emp.employee_name }}
+                                                            <span class="px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-200">
+                                                                Default
+                                                            </span>
+                                                        </span>
+                                                        <span v-if="!defaultEmployees(signatory).length">
+                                                            {{ signatory.employees[0].employee_name }}
+                                                        </span>
+                                                    </span>
                                                     <ChevronDownIcon
                                                         v-if="!isReordering"
                                                         class="w-4 h-4 ml-auto shrink-0 text-gray-400 group-hover:text-gray-600 transition-transform"
@@ -823,7 +834,6 @@ const deleteSignatory = async (signatory) => {
             </template>
 
             <div class="flex flex-col gap-4">
-                <!-- Power User: only adding employees is allowed -->
                 <p
                     v-if="limitedEdit"
                     class="rounded-lg bg-blue-50 border border-blue-200 px-3 py-2 text-xs text-blue-800"
@@ -859,7 +869,8 @@ const deleteSignatory = async (signatory) => {
                 </div>
 
                 <div>
-                    <label class="text-sm font-medium">Employees <span class="text-red-500">*</span> <span v-if="modalSignatory.employee_ids.length" class="text-xs text-gray-400 font-normal">({{ modalSignatory.employee_ids.length }} assigned)</span></label>
+                    <label class="text-sm font-medium">Employees <span class="text-red-500">*</span> <span v-if="modalSignatory.employee_ids.length" class="text-xs text-gray-400 font-normal">({{ modalSignatory.employee_ids.length }} assigned, {{ modalSignatory.default_employee_ids.length }} default)</span></label>
+                    <p class="text-xs text-gray-400">You can tick more than one default.</p>
 
                     <div class="mt-1 flex flex-col gap-1 max-h-60 overflow-y-auto pr-1">
                         <div
@@ -874,11 +885,10 @@ const deleteSignatory = async (signatory) => {
                                 :class="limitedEdit ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'"
                             >
                                 <input
-                                    type="radio"
-                                    name="default_employee"
+                                    type="checkbox"
                                     :value="id"
                                     :disabled="limitedEdit"
-                                    v-model="modalSignatory.default_employee_id"
+                                    v-model="modalSignatory.default_employee_ids"
                                 />
                                 Default
                             </label>
@@ -919,7 +929,7 @@ const deleteSignatory = async (signatory) => {
                     </div>
 
                     <span v-if="errors.employee_ids" class="text-red-500 text-xs block">{{ errors.employee_ids }}</span>
-                    <span v-else-if="errors.default_employee_id" class="text-red-500 text-xs block">{{ errors.default_employee_id }}</span>
+                    <span v-else-if="errors.default_employee_ids" class="text-red-500 text-xs block">{{ errors.default_employee_ids }}</span>
                 </div>
 
                 <span v-if="permissionError" class="text-red-500 text-xs block">{{ permissionError }}</span>

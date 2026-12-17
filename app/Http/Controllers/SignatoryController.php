@@ -28,15 +28,37 @@ class SignatoryController extends Controller
         return $this->role($request) === 'power user';
     }
 
+    // List of ids as unique, sorted integers (for comparing and saving)
+    private function ids($values): array
+    {
+        return collect($values)->map(fn ($i) => (int) $i)->unique()->sort()->values()->all();
+    }
+
+    // At least one employee and at least one default; every default must be an assigned employee
+    private function validateEmployees(Request $request): void
+    {
+        $request->validate([
+            'employee_ids'           => ['required', 'array', 'min:1'],
+            'employee_ids.*'         => ['integer'],
+            'default_employee_ids'   => ['required', 'array', 'min:1'],
+            'default_employee_ids.*' => ['integer', Rule::in((array) $request->input('employee_ids', []))],
+        ], [
+            'default_employee_ids.required' => 'Select at least one default employee.',
+            'default_employee_ids.*.in'     => 'A default employee must be assigned to this signatory.',
+        ]);
+    }
+
     // Power User can only ADD employees to an existing signatory:
-    // name, order, default employee must stay the same and no employee may be removed
+    // name, order and default employees must stay the same and no employee may be removed
     private function checkPowerUserUpdate(Request $request, Signatory $signatory)
     {
         $signatory->load('employees:employees.id');
 
-        $currentIds     = $signatory->employees->pluck('id')->map(fn ($i) => (int) $i)->all();
-        $currentDefault = $signatory->employees->first(fn ($e) => (int) $e->pivot->default === 1)?->id;
-        $incomingIds    = collect($request->input('employee_ids', []))->map(fn ($i) => (int) $i)->all();
+        $currentIds      = $this->ids($signatory->employees->pluck('id'));
+        $currentDefaults = $this->ids(
+            $signatory->employees->filter(fn ($e) => (int) $e->pivot->default === 1)->pluck('id')
+        );
+        $incomingIds     = $this->ids($request->input('employee_ids', []));
 
         if (trim((string) $request->signatory_name) !== $signatory->signatory_name
             || (int) $request->order_no !== (int) $signatory->order_no) {
@@ -47,19 +69,20 @@ class SignatoryController extends Controller
             abort(403, 'You are not allowed to remove employees.');
         }
 
-        if ((int) $request->default_employee_id !== (int) $currentDefault) {
-            abort(403, 'You are not allowed to change the default employee.');
+        if ($this->ids($request->input('default_employee_ids', [])) !== $currentDefaults) {
+            abort(403, 'You are not allowed to change the default employees.');
         }
     }
 
     // [employee_id => ['default' => 1|0]] for sync()
     private function employeeData(Request $request): array
     {
+        $defaults = $this->ids($request->input('default_employee_ids', []));
         $data = [];
 
-        foreach ((array) $request->employee_ids as $employeeId) {
+        foreach ($this->ids($request->input('employee_ids', [])) as $employeeId) {
             $data[$employeeId] = [
-                'default' => (int) $employeeId === (int) $request->default_employee_id ? 1 : 0,
+                'default' => in_array($employeeId, $defaults, true) ? 1 : 0,
             ];
         }
 
@@ -149,6 +172,7 @@ class SignatoryController extends Controller
             ],
         ]);
 
+        $this->validateEmployees($request);
         $this->checkOrder($request->company_location_id, $request->order_no);
 
         $data = $request->only('company_id', 'company_location_id', 'signatory_name', 'order_no');
@@ -174,6 +198,7 @@ class SignatoryController extends Controller
             abort(403, 'You are not allowed to edit signatories.');
         }
 
+        $this->validateEmployees($request);
         $this->checkOrder($signatory->company_location_id, $request->order_no, $signatory->id);
 
         $data = $request->only('signatory_name', 'order_no');
