@@ -13,6 +13,8 @@ return new class extends Migration
     {
         Schema::create('departments', function (Blueprint $table) {
             $table->id();
+            $table->integer('company_id')->default(0);
+            $table->integer('company_location_id')->default(0);
             $table->string('department_name')->nullable();
             $table->string('department_code')->nullable();
             $table->timestamps();

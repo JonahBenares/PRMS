@@ -20,7 +20,6 @@ class DatabaseSeeder extends Seeder
         // ]);
         $this->call([
             UserSeeder::class,
-            DepartmentSeeder::class,
             EmployeeSeeder::class,
             CategorySeeder::class,
             SubCategorySeeder::class,
@@ -28,6 +27,7 @@ class DatabaseSeeder extends Seeder
             EnduseSeeder::class,
             PurposeSeeder::class,
             CompanySeeder::class,
+            DepartmentSeeder::class,
             SignatorySeeder::class,
             QualifierSeeder::class,
             UomSeeder::class,

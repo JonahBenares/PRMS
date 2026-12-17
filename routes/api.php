@@ -82,6 +82,7 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
     Route::post('/departments', [DepartmentController::class, 'store']);
     Route::put('/departments/{id}', [DepartmentController::class, 'update']);
     Route::delete('/departments/{id}', [DepartmentController::class, 'destroy']);
+    Route::get('/department_companies', [DepartmentController::class, 'companies']);
 
 
     // ENDUSES

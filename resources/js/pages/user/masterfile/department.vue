@@ -7,6 +7,7 @@ import searchbox from '@/composables/searchbox.vue';
 import pagination from "@/composables/pagination.vue";
 import navigation from "@/components/layouts/navigation.vue";
 import modal from "@/components/modal.vue";
+import searchselect from "@/composables/searchselect.vue";
 
 const {
     items: departments,
@@ -19,47 +20,96 @@ const {
     fetchData
 } = useTable('/api/departments')
 
-onMounted(fetchData)
+const companies = ref([])
+
+const fetchCompanies = async () => {
+    try {
+        const { data } = await axios.get('/api/department_companies')
+        companies.value = data
+    } catch (err) {
+        console.error(err)
+    }
+}
+
+onMounted(() => {
+    fetchData()
+    fetchCompanies()
+})
 
 const isSaving = ref(false)
 
 // Modal states
 const showModal = ref(false);
 const isEdit = ref(false);
-const modalDepartment = reactive({ id: null, department_name: "", department_code: "" });
-const errors = reactive({ department_name: "", department_code: "" });
+
+const emptyForm = () => ({ id: null, company_id: '', company_location_id: '', department_name: "", department_code: "" });
+const emptyErrors = () => ({ company_id: "", company_location_id: "", department_name: "", department_code: "" });
+
+const modalDepartment = reactive(emptyForm());
+const errors = reactive(emptyErrors());
+
+const locations = computed(() =>
+    companies.value.find(c => c.id === modalDepartment.company_id)?.companylocation ?? []
+)
+
+// clear the location only if it doesn't belong to the picked company (keeps it when editing)
+watch(() => modalDepartment.company_id, () => {
+    errors.company_id = ''
+    if (companies.value.length && !locations.value.some(l => l.id === modalDepartment.company_location_id)) {
+        modalDepartment.company_location_id = ''
+    }
+})
 
 // -------------------
 // HELPERS
 // -------------------
 const normalize = (str) => (str || '').trim().toLowerCase()
 
+// name: checked within the company + location
 const departmentNameExists = (name, excludeId = null) =>
     departments.value.some(department =>
-        department.id !== excludeId && normalize(department.department_name) === normalize(name)
+        department.id !== excludeId &&
+        department.company_id === modalDepartment.company_id &&
+        department.company_location_id === modalDepartment.company_location_id &&
+        normalize(department.department_name) === normalize(name)
     )
 
+// code: checked across all locations of the company
 const departmentCodeExists = (code, excludeId = null) =>
     departments.value.some(department =>
-        department.id !== excludeId && normalize(department.department_code) === normalize(code)
+        department.id !== excludeId &&
+        department.company_id === modalDepartment.company_id &&
+        normalize(department.department_code) === normalize(code)
     )
+
+const nameError = () => {
+    const { id, department_name } = modalDepartment
+    return normalize(department_name) && departmentNameExists(department_name, id)
+        ? 'This department name already exists in this location.'
+        : ''
+}
+
+const codeError = () => {
+    const { id, department_code } = modalDepartment
+    return normalize(department_code) && departmentCodeExists(department_code, id)
+        ? 'This department code already exists in this company.'
+        : ''
+}
 
 // -------------------
 // REAL-TIME VALIDATION
 // -------------------
-watch(() => modalDepartment.department_name, (val) => {
-    const name = (val || '').trim()
-    errors.department_name = !name
-        ? ''
-        : (departmentNameExists(name, modalDepartment.id) ? 'This department name already exists.' : '')
-})
+watch(
+    () => [modalDepartment.company_id, modalDepartment.company_location_id, modalDepartment.department_name],
+    () => { errors.department_name = nameError() }
+)
 
-watch(() => modalDepartment.department_code, (val) => {
-    const code = (val || '').trim()
-    errors.department_code = !code
-        ? ''
-        : (departmentCodeExists(code, modalDepartment.id) ? 'This department code already exists.' : '')
-})
+watch(
+    () => [modalDepartment.company_id, modalDepartment.company_location_id, modalDepartment.department_code],
+    () => { errors.department_code = codeError() }
+)
+
+watch(() => modalDepartment.company_location_id, () => { errors.company_location_id = '' })
 
 // -------------------
 // CAN-SAVE (drives the Save button's disabled state in real time)
@@ -67,10 +117,11 @@ watch(() => modalDepartment.department_code, (val) => {
 const canSave = computed(() => {
     if (isSaving.value) return false
 
-    const name = (modalDepartment.department_name || '').trim()
-    const code = (modalDepartment.department_code || '').trim()
+    const { company_id, company_location_id, department_name, department_code } = modalDepartment
 
-    return !!name && !!code && !errors.department_name && !errors.department_code
+    return !!company_id && !!company_location_id &&
+        !!normalize(department_name) && !!normalize(department_code) &&
+        !errors.department_name && !errors.department_code
 })
 
 // -------------------
@@ -78,15 +129,21 @@ const canSave = computed(() => {
 // -------------------
 const openAddModal = () => {
     isEdit.value = false;
-    Object.assign(modalDepartment, { id: null, department_name: "", department_code: "" });
-    Object.assign(errors, { department_name: "", department_code: "" });
+    Object.assign(modalDepartment, emptyForm());
+    Object.assign(errors, emptyErrors());
     showModal.value = true;
 };
 
 const openEditModal = (department) => {
     isEdit.value = true;
-    Object.assign(modalDepartment, department);
-    Object.assign(errors, { department_name: "", department_code: "" });
+    Object.assign(modalDepartment, {
+        id: department.id,
+        company_id: department.company_id,
+        company_location_id: department.company_location_id,
+        department_name: department.department_name,
+        department_code: department.department_code,
+    });
+    Object.assign(errors, emptyErrors());
     showModal.value = true;
 };
 
@@ -94,34 +151,14 @@ const openEditModal = (department) => {
 // SAVE
 // -------------------
 const saveDepartment = async () => {
-    if (isSaving.value) return
+    if (!canSave.value) return
 
-    Object.assign(errors, { department_name: "", department_code: "" })
-
-    const department_name = (modalDepartment.department_name || '').trim()
-    const department_code = (modalDepartment.department_code || '').trim()
-
-    if (!department_name) {
-        errors.department_name = "Department name is required."
-        return
+    const payload = {
+        company_id: modalDepartment.company_id,
+        company_location_id: modalDepartment.company_location_id,
+        department_name: modalDepartment.department_name.trim(),
+        department_code: modalDepartment.department_code.trim(),
     }
-
-    if (!department_code) {
-        errors.department_code = "Department code is required."
-        return
-    }
-
-    if (departmentNameExists(department_name, modalDepartment.id)) {
-        errors.department_name = "This department name already exists."
-    }
-
-    if (departmentCodeExists(department_code, modalDepartment.id)) {
-        errors.department_code = "This department code already exists."
-    }
-
-    if (errors.department_name || errors.department_code) return
-
-    const payload = { department_name, department_code }
 
     try {
         isSaving.value = true
@@ -141,9 +178,6 @@ const saveDepartment = async () => {
             Object.keys(backendErrors).forEach(key => {
                 if (key in errors) errors[key] = backendErrors[key][0] // first message only
             })
-
-            // Server says duplicate but local list was stale -> refresh
-            if (!Object.keys(backendErrors).length) await fetchData()
         } else {
             console.error(err)
         }
@@ -192,10 +226,12 @@ const saveDepartment = async () => {
                 </div>
 
                 <!-- Table -->
-                <div class="overflow-hidden">
+                <div class="overflow-x-auto">
                     <table class="min-w-full text-sm text-left">
                         <thead class="bg-gray-100 sticky top-0 z-10">
                             <tr class="text-gray-600 uppercase text-xs tracking-wide">
+                                <th class="px-6 py-3">Company</th>
+                                <th class="px-6 py-3">Location</th>
                                 <th class="px-6 py-3">Department</th>
                                 <th class="px-6 py-3">Code</th>
                                 <th class="px-6 py-3 w-1">
@@ -207,6 +243,12 @@ const saveDepartment = async () => {
                         </thead>
                         <tbody class="divide-y">
                             <tr v-for="department in departments" :key="department.id" class="transition">
+                                <td class="px-6 py-2 text-gray-600">
+                                    {{ department.company?.company_name ?? '—' }}
+                                </td>
+                                <td class="px-6 py-2 text-gray-600">
+                                    {{ department.location?.location ?? '—' }}
+                                </td>
                                 <td class="px-6 py-2 font-medium text-gray-800">
                                     {{ department.department_name }}
                                 </td>
@@ -225,7 +267,7 @@ const saveDepartment = async () => {
                             </tr>
 
                             <tr v-if="!loading && departments.length === 0">
-                                <td colspan="3" class="py-10 text-center text-gray-500">
+                                <td colspan="5" class="py-10 text-center text-gray-500">
                                     No departments found.
                                 </td>
                             </tr>
@@ -246,6 +288,7 @@ const saveDepartment = async () => {
             </div>
         </section>
 
+        <Teleport to="body">
         <modal v-model="showModal">
             <template #title>
                 {{ isEdit ? 'Edit Department' : 'Add Department' }}
@@ -256,6 +299,39 @@ const saveDepartment = async () => {
             </template>
 
             <div class="flex flex-col gap-4">
+                <div>
+                    <label class="text-sm font-medium">Company <span class="text-red-500">*</span></label>
+                    <div class="mt-1">
+                        <searchselect
+                            v-model="modalDepartment.company_id"
+                            :options="companies"
+                            label-key="company_name"
+                            placeholder="Search or select company"
+                            empty-text="No company found."
+                        />
+                    </div>
+                    <span v-if="errors.company_id" class="text-red-500 text-xs">
+                        {{ errors.company_id }}
+                    </span>
+                </div>
+
+                <div>
+                    <label class="text-sm font-medium">Location <span class="text-red-500">*</span></label>
+                    <div class="mt-1">
+                        <searchselect
+                            v-model="modalDepartment.company_location_id"
+                            :options="locations"
+                            label-key="location"
+                            placeholder="Search or select location"
+                            empty-text="No location found."
+                            :disabled="!modalDepartment.company_id"
+                        />
+                    </div>
+                    <span v-if="errors.company_location_id" class="text-red-500 text-xs">
+                        {{ errors.company_location_id }}
+                    </span>
+                </div>
+
                 <div>
                     <label class="text-sm font-medium">Department Name <span class="text-red-500">*</span></label>
                     <input
@@ -293,11 +369,12 @@ const saveDepartment = async () => {
                 <button
                     @click="saveDepartment"
                     class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
-                    :disabled="isSaving || !canSave"
+                    :disabled="!canSave"
                 >
                     {{ isSaving ? 'Saving...' : 'Save' }}
                 </button>
             </template>
         </modal>
+        </Teleport>
     </navigation>
 </template>

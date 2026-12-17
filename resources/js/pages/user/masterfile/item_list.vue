@@ -376,7 +376,6 @@ const previewStyle = computed(() => {
 														<td class="px-2 py-2">Size</td>
 														<td class="px-2 py-2">Color</td>
 														<td class="px-2 py-2">Material</td>
-														<td class="px-2 py-2">UOM</td>
 														<td class="px-2 py-2">Rating</td>
 														<td class="px-2 py-2 min-w-[160px]">Other Specs</td>
 														<td class="px-2 py-2">Images</td>
@@ -408,7 +407,6 @@ const previewStyle = computed(() => {
 														<td class="px-2 py-2">{{ dash(v.size) }}</td>
 														<td class="px-2 py-2">{{ dash(v.color) }}</td>
 														<td class="px-2 py-2">{{ dash(v.material) }}</td>
-														<td class="px-2 py-2">{{ dash(v.uom) }}</td>
 														<td class="px-2 py-2">{{ dash(v.rating) }}</td>
 
 														<!-- Other Specs: 2-line preview, click to expand -->
