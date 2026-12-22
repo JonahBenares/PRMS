@@ -5,43 +5,19 @@ import axios from "axios";
 import { XMarkIcon, PlusIcon, ChevronDownIcon } from "@heroicons/vue/24/solid";
 import navigation from "@/components/layouts/navigation.vue";
 import pageCard from "@/components/card.vue";
+import { useRole } from "@/composables/useRole";
 
-/* ------------------- STATE ------------------- */
 const route = useRoute();
 const router = useRouter();
 const itemId = ref(route.params.id || null);
 const goBack = () => router.push("/masterfile/items");
 
 /* ------------------- ACCESS CHECK ------------------- */
-const isAuthorized = ref(false);
-const isAdmin = ref(false);
+// admin: everything. power user: view + add variants. user: view only.
+const { isAdmin, canAdd, status, refreshRole } = useRole();
+const canAddItems = computed(() => canAdd("items"));
 
-const verifyAccess = async () => {
-	const token = localStorage.getItem('token');
-	if (!token) {
-		router.replace('/');
-		return false;
-	}
-
-	try {
-		const res = await axios.get('/api/dashboard', {
-			headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
-		});
-
-		localStorage.setItem('role', res.data.role || '');
-		isAdmin.value = String(res.data.role || '').toLowerCase() === 'admin';
-		isAuthorized.value = true;
-		return true;
-
-	} catch (error) {
-		localStorage.removeItem('token');
-		localStorage.removeItem('first_name');
-		localStorage.removeItem('role');
-		router.replace('/');
-		return false;
-	}
-};
-
+/* ------------------- STATE ------------------- */
 const itemCode = ref("");
 const itemDescription = ref("");
 const subCategoryName = ref("");
@@ -78,24 +54,24 @@ const fieldDefs = [
 
 const textKeys = [...fieldDefs.map(f => f.key), "otherSpecs"];
 
-// Type and Model may also repeat between two colored variants when the colors differ.
+// Type and Model may also repeat between two colored variants when the colors differ
 const colorScopedFields = ["type", "model"];
 
 const imgUrl = (name, stamp) => (name ? `/storage/items/${name}?v=${Date.parse(stamp) || 0}` : "");
 const clean = (val) => (val || "").toString().trim();
 const norm = (val) => clean(val).toLowerCase();
 
-// Do two variants clash on this field? (empty values never clash)
+// do two variants clash on this field? (empty values never clash)
 const clashes = (a, b, field) => {
 	const val = norm(a[field]);
 	if (!val || val !== norm(b[field])) return false;
+
 	const colorA = norm(a.color);
 	const colorB = norm(b.color);
 
 	// one has a color and the other doesn't: they may share the same details
 	if (!colorA !== !colorB) return false;
 
-	// Type / Model may also repeat when the colors differ
 	return colorScopedFields.includes(field) ? colorA === colorB : true;
 };
 
@@ -113,7 +89,7 @@ const showDropdown = ref(false);
 
 const filteredSubCategories = computed(() => {
 	const q = subCategorySearch.value.trim().toLowerCase();
-	// the current selection is in the box: list everything so it can be switched
+	// current selection in the box: list everything so it can be switched
 	if (!q || q === subCategoryName.value.toLowerCase()) return subCategories.value;
 	return subCategories.value.filter(s => s.sub_cat_name.toLowerCase().includes(q));
 });
@@ -131,6 +107,16 @@ watch(subCategorySearch, (val) => {
 		subCategoryId.value = null;
 		subCategoryName.value = "";
 		categoryName.value = "";
+	}
+});
+
+watch(canEditItem, async (allowed) => {
+	if (!allowed || subCategories.value.length) return;
+
+	try {
+		subCategories.value = (await axios.get("/api/subcategories")).data;
+	} catch (error) {
+		console.error("Error loading subcategories:", error);
 	}
 });
 
@@ -153,6 +139,8 @@ watch(itemDescription, (val) => {
 				params: { description: q, exclude_id: itemId.value }
 			});
 			if (itemDescription.value.trim() === q) descriptionExists.value = !!res.data.exists;
+		} catch (error) {
+			console.error("Error checking description:", error);
 		} finally {
 			if (itemDescription.value.trim() === q) checkingDescription.value = false;
 		}
@@ -225,13 +213,12 @@ const loadItem = async () => {
 };
 
 onMounted(async () => {
-	if (!(await verifyAccess()) || !itemId.value) return;
+	await refreshRole();
+	if (status.value === "unauthenticated") return router.replace("/");
+	if (!itemId.value) return;
 
 	try {
 		await loadItem();
-		if (canEditItem.value) {
-			subCategories.value = (await axios.get("/api/subcategories")).data;
-		}
 	} catch (error) {
 		console.error(error);
 		alert("Failed to load item");
@@ -252,7 +239,7 @@ const needsApproval = computed(() =>
 	!itemDeclined.value && (itemPending.value || pendingVariantCount.value > 0)
 );
 const canAddVariant = computed(() =>
-	!itemDeclined.value && (isAdmin.value || itemApproved.value)
+	!itemDeclined.value && canAddItems.value && (isAdmin.value || itemApproved.value)
 );
 
 /* ------------------- ADD / REMOVE VARIANTS ------------------- */
@@ -315,7 +302,6 @@ const hasChanges = computed(() =>
 	itemChanged.value || hasNewVariants.value || editedVariants.value.length > 0
 );
 
-// one button in the save bar:
 // pending item or edited pending variant = Save & Approve, anything else = Save Changes
 const editedPending = computed(() => editedVariants.value.filter(isPendingVariant));
 const showSaveAndApprove = computed(() =>
@@ -431,13 +417,13 @@ const saveChanges = async () => {
 	}
 };
 
-/* ------------------- APPROVE / DECLINE ------------------- */
+/* ------------------- APPROVE / DECLINE (admin only) ------------------- */
 const declining = ref(null);   // { url, title }
-const declineReason = ref('')
+const declineReason = ref("");
 
 const post = async (url, body = {}) => {
 	await axios.post(url, body);
-	declineReason.value = ''
+	declineReason.value = "";
 	declining.value = null;
 	await loadItem();
 };
@@ -472,7 +458,7 @@ const approveVariant = (v) =>
 // item already approved: save, then approve only the pending variants that were edited
 const saveAndApprove = async () => {
 	if (itemPending.value) return approveItem();
-	if (!isValid.value || isProcessing.value) return;
+	if (!isAdmin.value || !isValid.value || isProcessing.value) return;
 
 	const list = [...editedPending.value];
 	const codes = list.map(v => v.variant_item_code).join(", ");
@@ -496,7 +482,7 @@ const saveAndApprove = async () => {
 };
 
 const declineItem = () => {
-	declineReason.value = ''
+	declineReason.value = "";
 	declining.value = {
 		url: `/api/items/${itemId.value}/decline`,
 		title: `Decline item ${itemCode.value} and all its variants`
@@ -504,7 +490,7 @@ const declineItem = () => {
 };
 
 const declineVariant = (v) => {
-	declineReason.value = ''
+	declineReason.value = "";
 	declining.value = {
 		url: `/api/items/${itemId.value}/variants/${v.id}/decline`,
 		title: `Decline variant ${v.variant_item_code}`
@@ -525,28 +511,45 @@ const submitDecline = async () => {
 		isProcessing.value = false;
 	}
 };
+
 // date a declined record will be permanently deleted
 const deleteDate = (date) =>
 	date
 		? new Date(date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
 		: "1 week after it was declined";
 
+/* ------------------- LIVE ROLE CHANGES ------------------- */
+watch(status, (state) => {
+	if (state === "unauthenticated") router.replace("/");
+});
+
+// lost a permission: discard unsaved changes and reload
+watch([isAdmin, canAddItems], ([admin, add], [wasAdmin, couldAdd]) => {
+	if (status.value !== "ok") return;
+
+	if ((wasAdmin && !admin) || (couldAdd && !add)) {
+		declining.value = null;
+		loadItem().catch(console.error);
+	}
+});
 </script>
 
 <template>
 	<navigation>
-		<pageCard v-if="isAuthorized">
+		<pageCard v-if="status === 'ok'">
 
 			<!-- HEADER -->
 			<div class="flex items-center justify-between mb-6 flex-wrap gap-3">
 				<div>
 					<h2 class="text-2xl font-bold text-gray-800">
-						{{ isAdmin ? 'View / Edit Item' : 'View Item / Add Variants' }}
+						{{ isAdmin ? 'View / Edit Item' : canAddItems ? 'View Item / Add Variants' : 'View Item' }}
 					</h2>
 					<p class="text-sm text-gray-500">
 						{{ isAdmin
 							? 'Edit variants, update photos and add new variants'
-							: 'You can add new variants. They will be reviewed by an admin.' }}
+							: canAddItems
+								? 'You can add new variants. They will be reviewed by an admin.'
+								: 'View only' }}
 					</p>
 				</div>
 
@@ -574,7 +577,7 @@ const deleteDate = (date) =>
 				<p class="break-words"><strong>Reason for Decline:</strong> {{ itemRemarks || 'No reason given.' }}</p>
 				<p class="mt-0.5">
 					It will be permanently deleted on <strong>{{ deleteDate(itemDeleteOn) }}</strong> and cannot be restored.
-					You can request a new item.
+					<template v-if="canAddItems">You can request a new item.</template>
 				</p>
 			</div>
 
@@ -588,7 +591,7 @@ const deleteDate = (date) =>
 				<template v-if="isAdmin && itemPending"> You can edit the details below before approving.</template>
 			</div>
 
-			<!-- ================= ITEM INFO ================= -->
+			<!-- ITEM INFO -->
 			<div class="bg-gray-50 border rounded-xl p-5 mb-6">
 				<h3 class="font-semibold text-gray-700 mb-4">Item Information</h3>
 
@@ -639,7 +642,7 @@ const deleteDate = (date) =>
 				</div>
 			</div>
 
-			<!-- ================= VARIANTS ================= -->
+			<!-- VARIANTS -->
 			<div class="flex justify-between items-center mb-3">
 				<h3 class="text-lg font-semibold text-gray-800">
 					Variants
@@ -651,7 +654,7 @@ const deleteDate = (date) =>
 						class="px-3 py-2 text-sm border rounded-lg hover:bg-gray-100 transition">
 						{{ allExpanded ? 'Collapse all' : 'Expand all' }}
 					</button>
-					<button @click="addVariant" :disabled="!canAddVariant"
+					<button v-if="canAddItems" @click="addVariant" :disabled="!canAddVariant"
 						class="btn-primary disabled:opacity-50 disabled:cursor-not-allowed">
 						<PlusIcon class="w-4 h-4 mr-1" />
 						Add Variant
@@ -659,7 +662,7 @@ const deleteDate = (date) =>
 				</div>
 			</div>
 
-			<p v-if="!canAddVariant" class="text-xs text-gray-400 mb-3">
+			<p v-if="canAddItems && !canAddVariant" class="text-xs text-gray-400 mb-3">
 				{{ itemDeclined
 					? "This item was declined, so variants can't be added."
 					: 'You can add variants once an admin approves this item.' }}
@@ -687,7 +690,6 @@ const deleteDate = (date) =>
 							class="text-xs bg-red-100 text-red-700 rounded px-2 py-0.5">Declined</span>
 
 						<div class="ml-auto flex items-center gap-2 shrink-0">
-
 							<template v-if="isAdmin && isPendingVariant(variant) && !itemDeclined">
 								<button @click.stop="declineVariant(variant)" :disabled="hasChanges || isProcessing || isSaving"
 									:title="hasChanges ? 'Save & Approve or reload to discard changes first' : 'Decline this variant'"
@@ -720,7 +722,7 @@ const deleteDate = (date) =>
 							<p class="break-words"><strong>Reason for Decline:</strong> {{ variant.remarks || 'No reason given.' }}</p>
 							<p class="mt-0.5">
 								It will be permanently deleted on <strong>{{ deleteDate(variant.deleteOn) }}</strong> and cannot be restored.
-								You can request a new variant.
+								<template v-if="canAddItems">You can request a new variant.</template>
 							</p>
 						</div>
 					</div>
@@ -729,7 +731,7 @@ const deleteDate = (date) =>
 						<p v-if="needsCheck(variant) && isVariantEmpty(variant)" class="text-xs text-amber-600">
 							Fill in at least one field to save this variant.
 						</p>
-						<p v-if="!isAdmin && !variant.isNew" class="text-xs text-gray-400">
+						<p v-if="canAddItems && !isAdmin && !variant.isNew" class="text-xs text-gray-400">
 							Only an admin can edit existing variants.
 						</p>
 
@@ -793,16 +795,12 @@ const deleteDate = (date) =>
 					class="btn-success disabled:opacity-50 disabled:cursor-not-allowed">
 					{{ isSaving ? 'Saving...' : (isAdmin ? 'Save Changes' : 'Submit for Approval') }}
 				</button>
-				<button v-if="showSaveAndApprove" @click="saveAndApprove"
-					:disabled="!isValid || isProcessing || isSaving"
+				<button v-else @click="saveAndApprove" :disabled="!isValid || isProcessing || isSaving"
 					class="btn-primary disabled:opacity-50 disabled:cursor-not-allowed">
 					{{ isProcessing ? 'Please wait...' : 'Save & Approve' }}
 				</button>
 			</div>
-
 		</pageCard>
-
-		<div v-else class="py-20 text-center text-gray-400">Checking access...</div>
 
 		<Teleport to="body">
 			<div v-if="declining" class="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 p-4"
@@ -821,11 +819,11 @@ const deleteDate = (date) =>
 					<p class="text-xs text-gray-400 text-right">{{ declineReason.length }}/500</p>
 
 					<div class="flex justify-end gap-2 mt-4">
-						<button @click="declining = null" :disabled="!!isProcessing"
+						<button @click="declining = null" :disabled="isProcessing"
 							class="px-4 py-2 text-sm border rounded-lg hover:bg-gray-100 disabled:opacity-50">
 							Cancel
 						</button>
-						<button @click="submitDecline" :disabled="!declineReason.trim() || !!isProcessing"
+						<button @click="submitDecline" :disabled="!declineReason.trim() || isProcessing"
 							class="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed">
 							{{ isProcessing ? 'Please wait...' : 'Decline' }}
 						</button>

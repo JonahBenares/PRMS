@@ -4,12 +4,15 @@ import axios from 'axios'
 import searchbox from '@/composables/searchbox.vue'
 import pagination from "@/composables/pagination.vue"
 import navigation from "@/components/layouts/navigation.vue"
+import { useRole } from '@/composables/useRole'
 
 import {
-	PlusIcon, ChevronDownIcon, PencilSquareIcon, Bars3Icon
+	PlusIcon, ChevronDownIcon, PencilSquareIcon, EyeIcon, Bars3Icon
 } from '@heroicons/vue/24/solid'
 
-const isAdmin = ref(false)
+// admin: everything. power user: view + add. user: view only.
+const { isAdmin, canAdd } = useRole()
+const canAddItems = computed(() => canAdd('items'))
 const colCount = 5
 
 // is_approved: 0 = pending, 1 = approved, 2 = declined
@@ -81,7 +84,6 @@ const fetchData = async () => {
 
 		if (myId !== requestId) return
 
-		isAdmin.value = !!res.data.is_admin
 		items.value = res.data.data
 		total.value = res.data.total
 		lastPage.value = res.data.last_page
@@ -136,6 +138,11 @@ const reasonBox = ref(null)
 // put the cursor in the box as soon as the modal opens
 watch(reasonBox, (box) => box?.focus())
 
+// close the decline modal if admin access is removed
+watch(isAdmin, (admin) => {
+	if (!admin) declining.value = null
+})
+
 const send = async (key, url, body = {}) => {
 	try {
 		busy.value = key
@@ -183,6 +190,14 @@ const submitDecline = () => {
 	if (!remarks || busy.value) return
 	send(declining.value.key, declining.value.url, { remarks })
 }
+
+// -------------------
+// ROW ACTION (edit for admin, view for others)
+// -------------------
+const actionTitle = computed(() => {
+	if (isAdmin.value) return 'Edit item and variants'
+	return canAddItems.value ? 'View item / add variants' : 'View item'
+})
 
 // -------------------
 // EXPAND / COLLAPSE
@@ -298,7 +313,7 @@ const previewStyle = computed(() => {
 							{{ allExpanded ? 'Collapse all' : 'Expand all' }}
 						</button>
 
-						<a href="/masterfile/items/add"
+						<a v-if="canAddItems" href="/masterfile/items/add"
 							class="w-full sm:w-auto inline-flex items-center justify-center gap-2 whitespace-nowrap px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg shadow hover:bg-blue-700 transition">
 							<PlusIcon class="w-4 h-4" />
 							Add Item
@@ -358,14 +373,11 @@ const previewStyle = computed(() => {
 												class="text-xs font-semibold bg-amber-100 text-amber-700 rounded-full px-2 py-0.5 whitespace-nowrap">
 												Pending approval
 											</span>
-											<template v-else-if="item.is_approved === APPROVED">
-												<span v-if="item.pending_variants > 0"
-													class="text-xs font-semibold bg-amber-100 text-amber-700 rounded-full px-2 py-0.5 whitespace-nowrap">
-													{{ item.pending_variants }} pending
-												</span>
-											</template>
+											<span v-else-if="item.is_approved === APPROVED && item.pending_variants > 0"
+												class="text-xs font-semibold bg-amber-100 text-amber-700 rounded-full px-2 py-0.5 whitespace-nowrap">
+												{{ item.pending_variants }} pending
+											</span>
 										</div>
-
 									</td>
 
 									<td class="px-4 py-2">{{ item.category_name }}</td>
@@ -386,8 +398,8 @@ const previewStyle = computed(() => {
 
 											<a :href="`/masterfile/items/edit/${item.id}`" @click.stop
 												class="p-2 -mr-2 rounded-md text-blue-600 hover:bg-blue-100 inline-flex"
-												:title="isAdmin ? 'Edit item and variants' : 'View item / add variants'">
-												<PencilSquareIcon class="w-4 h-4" />
+												:title="actionTitle" :aria-label="actionTitle">
+												<component :is="isAdmin ? PencilSquareIcon : EyeIcon" class="w-4 h-4" />
 											</a>
 										</div>
 									</td>
@@ -416,60 +428,61 @@ const previewStyle = computed(() => {
 													</tr>
 												</thead>
 												<tbody>
-													<tr v-for="v in visibleVariants(item)" :key="v.id" :class="['text-gray-600 border-t border-gray-200 align-top',
+													<tr v-for="v in visibleVariants(item)" :key="v.id"
+														:class="['text-gray-600 border-t border-gray-200 align-top',
 															v.is_approved === DECLINED ? 'bg-red-100' : 'hover:bg-white']"
-															:title="v.is_approved === DECLINED ? 'Declined' : null">
-															<td class="px-2 py-2 whitespace-nowrap">
-																<span class="text-xs border border-blue-200 bg-white text-blue-700 rounded px-2 py-0.5 font-medium">
-																	{{ v.variant_item_code }}
-																</span>
-																<span v-if="v.is_approved === PENDING"
-																	class="ml-1 text-[10px] font-semibold bg-amber-100 text-amber-700 rounded px-1.5 py-0.5">
-																	Pending
-																</span>
+														:title="v.is_approved === DECLINED ? 'Declined' : null">
+														<td class="px-2 py-2 whitespace-nowrap">
+															<span class="text-xs border border-blue-200 bg-white text-blue-700 rounded px-2 py-0.5 font-medium">
+																{{ v.variant_item_code }}
+															</span>
+															<span v-if="v.is_approved === PENDING"
+																class="ml-1 text-[10px] font-semibold bg-amber-100 text-amber-700 rounded px-1.5 py-0.5">
+																Pending
+															</span>
 
-																<template v-if="isAdmin && v.is_approved === PENDING">
-																	<button @click="declineVariant(item, v)" :disabled="!!busy"
-																		class="ml-1 text-[10px] font-medium text-white bg-red-600 rounded px-1.5 py-0.5 hover:bg-red-700 disabled:opacity-50">
-																		Decline
-																	</button>
-																	<button v-if="item.is_approved === APPROVED" @click="approveVariant(item, v)" :disabled="!!busy"
-																		class="ml-1 text-[10px] font-medium text-white bg-green-600 rounded px-1.5 py-0.5 hover:bg-green-700 disabled:opacity-50">
-																		{{ isBusy(`variant-approve-${v.id}`) ? '...' : 'Approve' }}
-																	</button>
-																</template>
-															</td>
-															<td class="px-2 py-2">{{ dash(v.part_no) }}</td>
-															<td class="px-2 py-2">{{ dash(v.part_no_semt) }}</td>
-															<td class="px-2 py-2">{{ dash(v.part_no_nkk) }}</td>
-															<td class="px-2 py-2">{{ dash(v.part_no_niigata) }}</td>
-															<td class="px-2 py-2">{{ dash(v.type) }}</td>
-															<td class="px-2 py-2">{{ dash(v.model) }}</td>
-															<td class="px-2 py-2">{{ dash(v.size) }}</td>
-															<td class="px-2 py-2">{{ dash(v.color) }}</td>
-															<td class="px-2 py-2">{{ dash(v.material) }}</td>
-															<td class="px-2 py-2">{{ dash(v.rating) }}</td>
+															<template v-if="isAdmin && v.is_approved === PENDING">
+																<button @click="declineVariant(item, v)" :disabled="!!busy"
+																	class="ml-1 text-[10px] font-medium text-white bg-red-600 rounded px-1.5 py-0.5 hover:bg-red-700 disabled:opacity-50">
+																	Decline
+																</button>
+																<button v-if="item.is_approved === APPROVED" @click="approveVariant(item, v)" :disabled="!!busy"
+																	class="ml-1 text-[10px] font-medium text-white bg-green-600 rounded px-1.5 py-0.5 hover:bg-green-700 disabled:opacity-50">
+																	{{ isBusy(`variant-approve-${v.id}`) ? '...' : 'Approve' }}
+																</button>
+															</template>
+														</td>
+														<td class="px-2 py-2">{{ dash(v.part_no) }}</td>
+														<td class="px-2 py-2">{{ dash(v.part_no_semt) }}</td>
+														<td class="px-2 py-2">{{ dash(v.part_no_nkk) }}</td>
+														<td class="px-2 py-2">{{ dash(v.part_no_niigata) }}</td>
+														<td class="px-2 py-2">{{ dash(v.type) }}</td>
+														<td class="px-2 py-2">{{ dash(v.model) }}</td>
+														<td class="px-2 py-2">{{ dash(v.size) }}</td>
+														<td class="px-2 py-2">{{ dash(v.color) }}</td>
+														<td class="px-2 py-2">{{ dash(v.material) }}</td>
+														<td class="px-2 py-2">{{ dash(v.rating) }}</td>
 
-															<td class="px-2 py-2 max-w-[220px]">
-																<p v-if="hasSpecs(v)" @click="toggleSpecs(v.id)"
-																	:class="['cursor-pointer whitespace-pre-line break-words', openSpecs[v.id] ? '' : 'line-clamp-2']"
-																	:title="openSpecs[v.id] ? 'Click to collapse' : 'Click to read the full text'">
-																	{{ v.other_specs }}
-																</p>
-																<span v-else class="text-gray-400">—</span>
-															</td>
+														<td class="px-2 py-2 max-w-[220px]">
+															<p v-if="hasSpecs(v)" @click="toggleSpecs(v.id)"
+																:class="['cursor-pointer whitespace-pre-line break-words', openSpecs[v.id] ? '' : 'line-clamp-2']"
+																:title="openSpecs[v.id] ? 'Click to collapse' : 'Click to read the full text'">
+																{{ v.other_specs }}
+															</p>
+															<span v-else class="text-gray-400">—</span>
+														</td>
 
-															<td class="px-2 py-2">
-																<div v-if="imagesOf(v).length"
-																	class="flex gap-1 p-1 -m-1 rounded cursor-zoom-in hover:bg-blue-50"
-																	@mouseenter="showPreview($event, v)" @mousemove="movePreview"
-																	@mouseleave="hidePreview">
-																	<img v-for="(url, i) in imagesOf(v)" :key="i" :src="url"
-																		loading="lazy" decoding="async" class="w-7 h-7 rounded object-cover border" />
-																</div>
-																<span v-else class="text-gray-400">—</span>
-															</td>
-														</tr>
+														<td class="px-2 py-2">
+															<div v-if="imagesOf(v).length"
+																class="flex gap-1 p-1 -m-1 rounded cursor-zoom-in hover:bg-blue-50"
+																@mouseenter="showPreview($event, v)" @mousemove="movePreview"
+																@mouseleave="hidePreview">
+																<img v-for="(url, i) in imagesOf(v)" :key="i" :src="url"
+																	loading="lazy" decoding="async" class="w-7 h-7 rounded object-cover border" />
+															</div>
+															<span v-else class="text-gray-400">—</span>
+														</td>
+													</tr>
 												</tbody>
 											</table>
 										</div>

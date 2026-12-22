@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from "vue-router";
-
+import { refreshRole, status, isAdmin, canAdd } from '@/composables/useRole'
 
 import notFound from '../pages/notFound.vue'
 import login from '../pages/login.vue'
@@ -15,129 +15,43 @@ import enduse_list from '../pages/user/masterfile/enduse.vue'
 import employee_list from '../pages/user/masterfile/employee.vue'
 import uom_list from '../pages/user/masterfile/uom.vue'
 import users_list from '../pages/user/masterfile/users.vue'
-import location_item from '../pages/user/masterfile/location_item.vue'
-import location_pr from '../pages/user/masterfile/location_pr.vue'
-import warehouse_list from '../pages/user/masterfile/warehouse.vue'
-import rack_list from '../pages/user/masterfile/rack.vue'
-import group_list from '../pages/user/masterfile/group.vue'
 import category_list from '../pages/user/masterfile/category.vue'
 import qualifier_list from '../pages/user/masterfile/qualifier.vue'
 import company_list from '../pages/user/masterfile/company.vue'
 import signatories from '../pages/user/masterfile/signatories.vue'
 
+// logged-in users only
+const auth = { requiresAuth: true }
 
 const routes = [
-    {
-        path:'/',
-        name: 'login',
-        component: login,
-    },
-    {
-        path:'/create_pr',
-        name: 'home',
-        component: home,
-        meta:{
-            requiresAuth:true
-        }
-    },
-    {
-        path:'/print_pr/:id',
-        component: print_pr,
-        props: true
-    },
-    {
-        path:'/pr_list',
-        component: pr_list,
-    },
-    {
-        path:'/masterfile/items',
-        component: item_list,
-    },
-    {
-        path:'/masterfile/items/add',
-        component: item_add,
-    },
-    {
-        path:'/masterfile/items/edit/:id',
-        component: item_edit,
-        props: true
-    },
-    {
-        path:'/masterfile/department',
-        component: department_list,
-    },
-    {
-        path:'/masterfile/purpose',
-        component: purpose_list,
-    },
-    {
-        path:'/masterfile/enduse',
-        component: enduse_list,
-    },
-    {
-        path:'/masterfile/employee',
-        component: employee_list,
-        meta:{
-            requiresAuth:true
-        }
-    },
-    {
-        path:'/masterfile/uom',
-        component: uom_list,
-    },
-    {
-        path:'/masterfile/users',
-        component: users_list,
-    },
-    {
-        path:'/masterfile/location_item',
-        component: location_item,
-    },
+    { path: '/', name: 'login', component: login },
 
+    { path: '/create_pr', name: 'home', component: home, meta: auth },
+    { path: '/print_pr/:id', component: print_pr, props: true, meta: auth },
+    { path: '/pr_list', component: pr_list, meta: auth },
+
+    { path: '/masterfile/items', component: item_list, meta: auth },
     {
-        path:'/masterfile/location_pr',
-        component: location_pr,
+        path: '/masterfile/items/add',
+        component: item_add,
+        meta: { requiresAuth: true, need: 'add', module: 'items', back: '/masterfile/items' }
     },
-    {
-        path:'/masterfile/warehouse',
-        component: warehouse_list,
-    },
-    {
-        path:'/masterfile/rack',
-        component: rack_list,
-    },
-    {
-        path:'/masterfile/group',
-        component: group_list,
-    },
-    {
-        path:'/masterfile/qualifier',
-        component: qualifier_list,
-    },
-    {
-        path:'/masterfile/category',
-        component: category_list,
-    },
-    {
-        path:'/masterfile/company',
-        component: company_list,
-    },
-    {
-        path:'/masterfile/signatories',
-        component: signatories,
-    },
-    {
-        path: '/login',
-        redirect: { name: 'login' }
-    },
-    {
-        path:'/:pathMatch(.*)*',
-        name:'notFound',
-        component: notFound,
-        meta:{
-            requiresAuth:false
-        }
-    }
+    // read-only for non-admins (handled inside the page)
+    { path: '/masterfile/items/edit/:id', component: item_edit, props: true, meta: auth },
+
+    { path: '/masterfile/department', component: department_list, meta: auth },
+    { path: '/masterfile/purpose', component: purpose_list, meta: auth },
+    { path: '/masterfile/enduse', component: enduse_list, meta: auth },
+    { path: '/masterfile/employee', component: employee_list, meta: auth },
+    { path: '/masterfile/uom', component: uom_list, meta: auth },
+    { path: '/masterfile/users', component: users_list, meta: auth },
+    { path: '/masterfile/qualifier', component: qualifier_list, meta: auth },
+    { path: '/masterfile/category', component: category_list, meta: auth },
+    { path: '/masterfile/company', component: company_list, meta: auth },
+    { path: '/masterfile/signatories', component: signatories, meta: auth },
+
+    { path: '/login', redirect: { name: 'login' } },
+    { path: '/:pathMatch(.*)*', name: 'notFound', component: notFound }
 ]
 
 const router = createRouter({
@@ -145,10 +59,16 @@ const router = createRouter({
     routes
 })
 
-router.beforeEach((to,from) => {
-    if(to.meta.requiresAuth && !localStorage.getItem('token') ){
-        return { name: 'login'}
-    } 
+router.beforeEach(async (to) => {
+    if (!to.meta.requiresAuth) return true
+
+    // asks the server for the role, so localStorage can't fake it
+    await refreshRole()
+    if (status.value === 'unauthenticated') return { name: 'login' }
+
+    if (to.meta.need === 'add' && !canAdd(to.meta.module)) return to.meta.back
+    if (to.meta.need === 'manage' && !isAdmin.value) return to.meta.back || { name: 'home' }
+    return true
 })
 
 export default router

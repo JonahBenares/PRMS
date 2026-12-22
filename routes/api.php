@@ -36,9 +36,14 @@ Route::post('/login_process', [AuthController::class, 'login_process']);
 | All routes below require:
 | 1. Valid Sanctum token
 | 2. No more than 30 minutes of inactivity
+|
+| can:<module>.add      = admin, plus power user if allowed for that module
+| can:masterfile.manage = admin only (edit, delete, approve, decline)
 */
 
 Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::class])->group(function () {
+
+    $admin = 'can:masterfile.manage';
 
     // AUTHENTICATION
     Route::get('/user', function (Request $request) {
@@ -51,120 +56,116 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/dashboard', [AuthController::class, 'dashboard']);
 
-    // Route::get('/change_password', [AuthController::class, 'change_password']);
-    // Route::get('/create_credential', [AuthController::class, 'create_credential']);
-    // Route::post('/edit_password', [AuthController::class, 'edit_password']);
 
     // CATEGORIES
     Route::get('/categories', [CategoryController::class, 'index']);
-    Route::post('/new_category', [CategoryController::class, 'store_category']);
-    Route::put('/update_category/{id}', [CategoryController::class, 'update_category']);
+    Route::post('/new_category', [CategoryController::class, 'store_category'])->middleware('can:category.add');
+    Route::put('/update_category/{id}', [CategoryController::class, 'update_category'])->middleware($admin);
 
     // SUBCATEGORIES
-    Route::post('/new_subcategory', [CategoryController::class, 'store_subcategory']);
-    Route::put('/update_subcategory/{id}', [CategoryController::class, 'update_subcategory']);
+    Route::post('/new_subcategory', [CategoryController::class, 'store_subcategory'])->middleware('can:category.add');
+    Route::put('/update_subcategory/{id}', [CategoryController::class, 'update_subcategory'])->middleware($admin);
 
 
     // COMPANIES
     Route::get('/companies', [CompanyController::class, 'index']);
-    Route::post('/companies', [CompanyController::class, 'store_company']);
-    Route::put('/companies/{id}', [CompanyController::class, 'update_company']);
-    Route::delete('/companies/{id}', [CompanyController::class, 'destroy']);
+    Route::post('/companies', [CompanyController::class, 'store_company'])->middleware('can:company.add');
+    Route::put('/companies/{id}', [CompanyController::class, 'update_company'])->middleware($admin);
+    Route::delete('/companies/{id}', [CompanyController::class, 'destroy'])->middleware($admin);
 
     // COMPANY LOCATIONS
-    Route::post('/company_locations', [CompanyController::class, 'storeLocation']);
-    Route::put('/company_locations/{id}', [CompanyController::class, 'updateLocation']);
-    Route::delete('/company_locations/{id}', [CompanyController::class, 'destroyLocation']);
+    Route::post('/company_locations', [CompanyController::class, 'storeLocation'])->middleware('can:company.add');
+    Route::put('/company_locations/{id}', [CompanyController::class, 'updateLocation'])->middleware($admin);
+    Route::delete('/company_locations/{id}', [CompanyController::class, 'destroyLocation'])->middleware($admin);
 
 
     // DEPARTMENTS
     Route::get('/departments', [DepartmentController::class, 'index']);
-    Route::post('/departments', [DepartmentController::class, 'store']);
-    Route::put('/departments/{id}', [DepartmentController::class, 'update']);
-    Route::delete('/departments/{id}', [DepartmentController::class, 'destroy']);
+    Route::post('/departments', [DepartmentController::class, 'store'])->middleware('can:department.add');
+    Route::put('/departments/{id}', [DepartmentController::class, 'update'])->middleware($admin);
+    Route::delete('/departments/{id}', [DepartmentController::class, 'destroy'])->middleware($admin);
     Route::get('/department_companies', [DepartmentController::class, 'companies']);
 
 
     // ENDUSES
     Route::get('/enduses', [EnduseController::class, 'index']);
-    Route::post('/enduses', [EnduseController::class, 'store']);
-    Route::put('/enduses/{id}', [EnduseController::class, 'update']);
-    Route::delete('/enduses/{id}', [EnduseController::class, 'destroy']);
+    Route::post('/enduses', [EnduseController::class, 'store'])->middleware('can:enduse.add');
+    Route::put('/enduses/{id}', [EnduseController::class, 'update'])->middleware($admin);
+    Route::delete('/enduses/{id}', [EnduseController::class, 'destroy'])->middleware($admin);
 
 
     // EMPLOYEES
     Route::get('/employees', [EmployeeController::class, 'index']);
-    Route::post('/employees', [EmployeeController::class, 'store']);
-    Route::put('/employees/{id}', [EmployeeController::class, 'update']);
+    Route::post('/employees', [EmployeeController::class, 'store'])->middleware('can:employee.add');
+    Route::put('/employees/{id}', [EmployeeController::class, 'update'])->middleware($admin);
     Route::get('/department_list', [EmployeeController::class, 'all_department']);
-    Route::patch('/employees/{employee}/reset-password', [EmployeeController::class, 'resetPassword']);
+    Route::patch('/employees/{employee}/reset-password', [EmployeeController::class, 'resetPassword'])->middleware($admin);
 
 
     // ITEMS
     Route::get('/subcategories', [ItemController::class, 'subcategories']);
     Route::get('/items/last_series', [ItemController::class, 'getNextItemAndVariantCodes']);
     Route::get('/items/check_description', [ItemController::class, 'checkDescription']);
-
-    Route::get('/items', [ItemController::class, 'index']);
-    Route::post('/items', [ItemController::class, 'store']);
-    Route::get('/items/{id}', [ItemController::class, 'show']);
-
-    Route::post('/items/{id}/update-item', [ItemController::class, 'updateItem']); // NEW
-    Route::post('/items/{id}/variants', [ItemController::class, 'addVariants']);
-    Route::post('/items/{id}/update-variants', [ItemController::class, 'updateVariants']);
-
-    Route::post('/items/{id}/approve', [ItemController::class, 'approve']);
-    Route::post('/items/{id}/decline', [ItemController::class, 'decline']);
-    Route::post('/items/{id}/variants/{variantId}/approve', [ItemController::class, 'approveVariant']);
-    Route::post('/items/{id}/variants/{variantId}/decline', [ItemController::class, 'declineVariant']);
-
-    // Keep specific routes before dynamic item routes
     Route::get('/items-search', [PRController::class, 'searchItems']);
 
-    Route::post('/items/{id}/variants', [ItemController::class, 'addVariants']);
+    Route::get('/items', [ItemController::class, 'index']);
     Route::get('/items/{id}', [ItemController::class, 'show']);
+    Route::post('/items', [ItemController::class, 'store'])->middleware('can:items.add');
+    Route::post('/items/{id}/variants', [ItemController::class, 'addVariants'])->middleware('can:items.add');
+
+    Route::post('/items/{id}/update-item', [ItemController::class, 'updateItem'])->middleware($admin);
+    Route::post('/items/{id}/update-variants', [ItemController::class, 'updateVariants'])->middleware($admin);
+    Route::post('/items/{id}/approve', [ItemController::class, 'approve'])->middleware($admin);
+    Route::post('/items/{id}/decline', [ItemController::class, 'decline'])->middleware($admin);
+    Route::post('/items/{id}/variants/{variantId}/approve', [ItemController::class, 'approveVariant'])->middleware($admin);
+    Route::post('/items/{id}/variants/{variantId}/decline', [ItemController::class, 'declineVariant'])->middleware($admin);
 
 
     // PURPOSES
     Route::get('/purposes', [PurposeController::class, 'index']);
-    Route::post('/purposes', [PurposeController::class, 'store']);
-    Route::put('/purposes/{id}', [PurposeController::class, 'update']);
-    Route::delete('/purposes/{id}', [PurposeController::class, 'destroy']);
+    Route::post('/purposes', [PurposeController::class, 'store'])->middleware('can:purpose.add');
+    Route::put('/purposes/{id}', [PurposeController::class, 'update'])->middleware($admin);
+    Route::delete('/purposes/{id}', [PurposeController::class, 'destroy'])->middleware($admin);
 
 
     // QUALIFIERS
     Route::get('/qualifiers', [QualifierController::class, 'index']);
-    Route::post('/qualifiers', [QualifierController::class, 'store']);
-    Route::put('/qualifiers/{id}', [QualifierController::class, 'update']);
-    Route::delete('/qualifiers/{id}', [QualifierController::class, 'destroy']);
+    Route::post('/qualifiers', [QualifierController::class, 'store'])->middleware('can:qualifier.add');
+    Route::put('/qualifiers/{id}', [QualifierController::class, 'update'])->middleware($admin);
+    Route::delete('/qualifiers/{id}', [QualifierController::class, 'destroy'])->middleware($admin);
 
-    //UOM
+
+    // UOM
     Route::get('/uoms', [UomController::class, 'index']);
-    Route::post('/uoms', [UomController::class, 'store']);
-    Route::put('/uoms/{id}', [UomController::class, 'update']);
+    Route::post('/uoms', [UomController::class, 'store'])->middleware('can:uom.add');
+    Route::put('/uoms/{id}', [UomController::class, 'update'])->middleware($admin);
 
 
     // USERS
     Route::get('/users', [UserController::class, 'index']);
-    Route::post('/users', [UserController::class, 'store']);
-    Route::put('/users/{id}', [UserController::class, 'update']);
-    Route::delete('/users/{id}', [UserController::class, 'destroy']);
+    Route::post('/users', [UserController::class, 'store'])->middleware('can:users.add');
+    Route::put('/users/{id}', [UserController::class, 'update'])->middleware($admin);
+    Route::delete('/users/{id}', [UserController::class, 'destroy'])->middleware($admin);
 
 
     // PR LOCATIONS
     Route::get('/pr-locations', [PRLocationController::class, 'index']);
-    Route::post('/pr-locations', [PRLocationController::class, 'store']);
-    Route::put('/pr-locations/{id}', [PRLocationController::class, 'update']);
-    Route::delete('/pr-locations/{id}', [PRLocationController::class, 'destroy']);
+    Route::post('/pr-locations', [PRLocationController::class, 'store'])->middleware('can:location_pr.add');
+    Route::put('/pr-locations/{id}', [PRLocationController::class, 'update'])->middleware($admin);
+    Route::delete('/pr-locations/{id}', [PRLocationController::class, 'destroy'])->middleware($admin);
+
 
     // SIGNATORY
     Route::get('/signatories/all_company', [SignatoryController::class, 'all_company']);
     Route::get('/signatories/all_employee', [SignatoryController::class, 'all_employee']);
-    Route::post('/signatories/reorder', [SignatoryController::class, 'reorder']);
-    Route::apiResource('signatories', SignatoryController::class)->only(['index', 'store', 'update', 'destroy']);
+    Route::post('/signatories/reorder', [SignatoryController::class, 'reorder'])->middleware($admin);
+    Route::apiResource('signatories', SignatoryController::class)->only(['index']);
+    Route::post('/signatories', [SignatoryController::class, 'store'])->middleware('can:signatories.add');
+    Route::put('/signatories/{signatory}', [SignatoryController::class, 'update'])->middleware($admin);
+    Route::delete('/signatories/{signatory}', [SignatoryController::class, 'destroy'])->middleware($admin);
 
 
-    // PURCHASE REQUESTS
+    // PURCHASE REQUESTS (open to all logged-in users)
     Route::get('/prs', [PRController::class, 'index']);
 
     // PR form dropdowns
@@ -175,7 +176,7 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
     Route::get('/pr-purposes',     [PRController::class, 'getPurposes']);
     Route::get('/pr-enduses',      [PRController::class, 'getEnduses']);
     Route::get('/pr-current-user', [PRController::class, 'getCurrentUser']);
-    Route::get('/pr-uoms', [PRController::class, 'getUoms']);
+    Route::get('/pr-uoms',         [PRController::class, 'getUoms']);
 
     // PR number, signatories, item search
     Route::get('/pr-next-series',  [PRController::class, 'getNextPRSeries']);
@@ -184,6 +185,5 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
 
     Route::post('/pr/save', [PRController::class, 'savePR']);
     Route::get('/pr/{id}/export', [PRController::class, 'exportPR']);
-    Route::get('/pr/{id}',  [PRController::class, 'get_pr']);
-
+    Route::get('/pr/{id}', [PRController::class, 'get_pr']);
 });

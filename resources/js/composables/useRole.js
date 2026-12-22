@@ -4,8 +4,18 @@ import axios from 'axios'
 // Shared by every page. Starts empty on purpose: the role is never
 // trusted from localStorage, only from the server.
 const role = ref('')
-const status = ref('idle') // 'idle' | 'ok' | 'unauthenticated'
+export const status = ref('idle') // 'idle' | 'ok' | 'unauthenticated'
 let inFlight = null
+
+// masterfiles a power user can add to (same as the true ones in Laravel)
+const powerUserModules = ['category', 'enduse', 'items', 'purpose', 'qualifier', 'uom', 'signatories']
+
+const roleKey = computed(() => String(role.value).trim().toLowerCase())
+
+export const isAdmin = computed(() => roleKey.value === 'admin')
+
+export const canAdd = (module) =>
+	isAdmin.value || (roleKey.value === 'power user' && powerUserModules.includes(module))
 
 export const refreshRole = () => {
 	if (inFlight) return inFlight
@@ -45,8 +55,6 @@ export const refreshRole = () => {
 }
 
 export function useRole({ pollMs = 30000 } = {}) {
-	const isAdmin = computed(() => String(role.value).toLowerCase() === 'admin')
-
 	let timer = null
 	const onFocus = () => refreshRole()
 	const onVisible = () => {
@@ -66,5 +74,5 @@ export function useRole({ pollMs = 30000 } = {}) {
 		document.removeEventListener('visibilitychange', onVisible)
 	})
 
-	return { role, isAdmin, status, refreshRole }
+	return { role, isAdmin, canAdd, status, refreshRole }
 }
