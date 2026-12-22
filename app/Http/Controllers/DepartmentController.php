@@ -7,28 +7,53 @@ use App\Models\Department;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class DepartmentController extends Controller
 {
+    private const SORTABLE = ['company_name', 'location', 'department_name', 'department_code'];
+
+    // Get all departments (all roles)
     public function index(Request $request)
     {
         $search  = trim((string) $request->query('search', ''));
         $perPage = min(max((int) $request->query('per_page', 10), 1), 100);
+        $sortBy  = (string) $request->query('sort_by', '');
+        $sortDir = $request->query('sort_dir') === 'desc' ? 'desc' : 'asc';
 
-        return Department::query()
+        $query = Department::query()
             ->select('id', 'company_id', 'company_location_id', 'department_name', 'department_code')
             ->with(['company:id,company_name', 'location:id,location'])
             ->when($search !== '', function ($query) use ($search) {
-                $query->where(function ($q) use ($search) {
-                    $q->where('department_name', 'like', "%{$search}%")
-                      ->orWhere('department_code', 'like', "%{$search}%")
-                      ->orWhereHas('company', fn ($c) => $c->where('company_name', 'like', "%{$search}%"))
-                      ->orWhereHas('location', fn ($l) => $l->where('location', 'like', "%{$search}%"));
+                $like = '%' . addcslashes($search, '%_\\') . '%';
+
+                $query->where(function ($q) use ($like) {
+                    $q->where('department_name', 'like', $like)
+                      ->orWhere('department_code', 'like', $like)
+                      ->orWhereHas('company', fn ($c) => $c->where('company_name', 'like', $like))
+                      ->orWhereHas('location', fn ($l) => $l->where('location', 'like', $like));
                 });
-            })
-            ->latest('id')
-            ->paginate($perPage);
+            });
+
+        // only whitelisted columns can be sorted
+        if (in_array($sortBy, self::SORTABLE, true)) {
+            $column = match ($sortBy) {
+                // related columns are sorted through a subquery
+                'company_name' => DB::table('company')
+                    ->select('company_name')
+                    ->whereColumn('company.id', 'departments.company_id'),
+                'location' => DB::table('company_location')
+                    ->select('location')
+                    ->whereColumn('company_location.id', 'departments.company_location_id'),
+                default => $sortBy,
+            };
+
+            $query->orderBy($column, $sortDir);
+        }
+        $query->orderByDesc('id');
+
+        return $query->paginate($perPage);
     }
 
     // Company and location options for the modal
@@ -39,6 +64,7 @@ class DepartmentController extends Controller
             ->get(['id', 'company_name']);
     }
 
+    // Store new department (admin)
     public function store(Request $request): JsonResponse
     {
         $department = Department::create($this->validated($request));
@@ -46,6 +72,7 @@ class DepartmentController extends Controller
         return response()->json($department, 201);
     }
 
+    // Update department (admin)
     public function update(Request $request, $id): JsonResponse
     {
         $department = Department::findOrFail($id);
@@ -55,10 +82,10 @@ class DepartmentController extends Controller
         return response()->json($department);
     }
 
+    // Delete department (admin)
     public function destroy($id): Response
     {
-        $department = Department::findOrFail($id);
-        $department->delete();
+        Department::findOrFail($id)->delete();
 
         return response()->noContent();
     }
