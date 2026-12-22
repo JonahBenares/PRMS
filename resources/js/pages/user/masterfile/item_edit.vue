@@ -77,21 +77,31 @@ const fieldDefs = [
 ];
 
 const textKeys = [...fieldDefs.map(f => f.key), "otherSpecs"];
+
+// Type and Model may also repeat between two colored variants when the colors differ.
 const colorScopedFields = ["type", "model"];
 
 const imgUrl = (name, stamp) => (name ? `/storage/items/${name}?v=${Date.parse(stamp) || 0}` : "");
 const clean = (val) => (val || "").toString().trim();
 const norm = (val) => clean(val).toLowerCase();
 
-const dupKey = (v, field) => {
-	const val = norm(v[field]);
-	if (!val) return null;
-	return colorScopedFields.includes(field) ? `${val}||${norm(v.color)}` : val;
+// Do two variants clash on this field? (empty values never clash)
+const clashes = (a, b, field) => {
+	const val = norm(a[field]);
+	if (!val || val !== norm(b[field])) return false;
+	const colorA = norm(a.color);
+	const colorB = norm(b.color);
+
+	// one has a color and the other doesn't: they may share the same details
+	if (!colorA !== !colorB) return false;
+
+	// Type / Model may also repeat when the colors differ
+	return colorScopedFields.includes(field) ? colorA === colorB : true;
 };
 
 const dupMessage = (field) =>
 	colorScopedFields.includes(field)
-		? "Already used with the same color in another variant of this item."
+		? "Already exists. Allowed only with a different color."
 		: "Already used in another variant of this item.";
 
 /* ------------------- ITEM EDITING (admin + pending only) ------------------- */
@@ -316,30 +326,21 @@ const isVariantEmpty = (v) => !textKeys.some(k => clean(v[k]) !== "");
 const needsCheck = (v) => v.isNew || isTextChanged(v);
 
 /* ------------------- DUPLICATE CHECK ------------------- */
-const duplicateFieldMap = computed(() => {
-	const result = variants.value.map(() => new Set());
+// only new variants and edited fields get flagged; declined values are free to request again
+const duplicateFieldMap = computed(() =>
+	variants.value.map((v, i) => new Set(
+		textKeys.filter((field) => {
+			if (isDeclinedVariant(v)) return false;
 
-	textKeys.forEach((field) => {
-		const groups = {};
+			// changing the color can create a clash on any field
+			const touched = fieldChanged(v, field) || fieldChanged(v, "color");
+			if (!v.isNew && !touched) return false;
 
-		variants.value.forEach((v, i) => {
-			if (isDeclinedVariant(v)) return;   // declined values are free to request again
-			const key = dupKey(v, field);
-			if (key !== null) (groups[key] ||= []).push(i);
-		});
-
-		Object.values(groups).filter(g => g.length > 1).forEach((idxs) => {
-			idxs.forEach((i) => {
-				const v = variants.value[i];
-				const touched = fieldChanged(v, field) ||
-					(colorScopedFields.includes(field) && fieldChanged(v, "color"));
-				if (v.isNew || touched) result[i].add(field);
-			});
-		});
-	});
-
-	return result;
-});
+			return variants.value.some((o, j) =>
+				j !== i && !isDeclinedVariant(o) && clashes(v, o, field));
+		})
+	))
+);
 
 const isDup = (index, field) => !!duplicateFieldMap.value[index]?.has(field);
 const variantHasDuplicate = (index) => (duplicateFieldMap.value[index]?.size || 0) > 0;

@@ -185,22 +185,28 @@ const uniqueFields = [
 	"type", "model", "size", "color", "material", "rating", "otherSpecs"
 ];
 
-// Type and Model may repeat as long as the Color is different.
-// They only count as duplicates when the Color is the same too.
+// Type and Model may also repeat between two colored variants when the colors differ.
 const colorScopedFields = ["type", "model"];
 
 const norm = (val) => (val || "").toString().trim().toLowerCase();
 
-// Value used to compare one field between variants (null = empty, never a duplicate)
-const dupKey = (v, field) => {
-	const val = norm(v[field]);
-	if (!val) return null;
-	return colorScopedFields.includes(field) ? `${val}||${norm(v.color)}` : val;
+// Do two variants clash on this field? (empty values never clash)
+const clashes = (a, b, field) => {
+	const val = norm(a[field]);
+	if (!val || val !== norm(b[field])) return false;
+	const colorA = norm(a.color);
+	const colorB = norm(b.color);
+
+	// one has a color and the other doesn't: they may share the same details
+	if (!colorA !== !colorB) return false;
+
+	// Type / Model may also repeat when the colors differ
+	return colorScopedFields.includes(field) ? colorA === colorB : true;
 };
 
 const dupMessage = (field) =>
 	colorScopedFields.includes(field)
-		? "Already used with the same color in another variant."
+		? "Already exists. Allowed only with a different color."
 		: "Already used in another variant.";
 
 /* ------------------- VARIANTS ------------------- */
@@ -272,27 +278,13 @@ const isVariantEmpty = (v) =>
 
 /* ------------------- PER-FIELD DUPLICATE CHECK ------------------- */
 // One Set of duplicated field keys per variant, e.g. [Set(["color"]), Set(["color","partNo"]), ...]
-const duplicateFieldMap = computed(() => {
-	const result = variants.value.map(() => new Set());
-
-	uniqueFields.forEach((field) => {
-		const seen = {};
-
-		variants.value.forEach((v, i) => {
-			const key = dupKey(v, field);
-			if (key === null) return;
-
-			if (key in seen) {
-				result[i].add(field);
-				result[seen[key]].add(field);
-			} else {
-				seen[key] = i;
-			}
-		});
-	});
-
-	return result;
-});
+const duplicateFieldMap = computed(() =>
+	variants.value.map((v, i) => new Set(
+		uniqueFields.filter(field =>
+			variants.value.some((o, j) => j !== i && clashes(v, o, field))
+		)
+	))
+);
 
 const isDup = (index, field) => !!duplicateFieldMap.value[index]?.has(field);
 const variantHasDuplicate = (index) => (duplicateFieldMap.value[index]?.size || 0) > 0;

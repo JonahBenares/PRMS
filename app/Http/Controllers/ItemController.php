@@ -35,7 +35,7 @@ class ItemController extends Controller
         'otherSpecs'    => ['Other Specs',     'other_specs'],
     ];
 
-    /** May repeat between variants as long as the Color is different */
+    /** May also repeat between two colored variants when the colors differ */
     private const COLOR_SCOPED_FIELDS = ['type', 'model'];
 
     /* ===================== HELPERS ===================== */
@@ -593,19 +593,29 @@ class ItemController extends Controller
 
     /* ===================== VARIANT VALIDATION ===================== */
 
-    private function dupKey(string $field, array $vals): ?string
+    /** Do two variants clash on this field? Both arrays are normalized (lowercase, trimmed) */
+    private function clashes(string $field, array $a, array $b): bool
     {
-        $val = $vals[$field] ?? '';
-        if ($val === '') return null;
+        $val = $a[$field] ?? '';
+        if ($val === '' || $val !== ($b[$field] ?? '')) return false;
 
-        return in_array($field, self::COLOR_SCOPED_FIELDS, true)
-            ? $val . '|' . ($vals['color'] ?? '')
-            : $val;
+        $colorA = $a['color'] ?? '';
+        $colorB = $b['color'] ?? '';
+
+        // one has a color and the other doesn't: they may share the same details
+        if (($colorA === '') !== ($colorB === '')) return false;
+
+        // Type / Model may also repeat when the colors differ
+        if (in_array($field, self::COLOR_SCOPED_FIELDS, true)) return $colorA === $colorB;
+
+        return true;
     }
 
     private function scopeNote(string $field): string
     {
-        return in_array($field, self::COLOR_SCOPED_FIELDS, true) ? ' with the same color' : '';
+        return in_array($field, self::COLOR_SCOPED_FIELDS, true)
+            ? ' (allowed only with a different color)'
+            : '';
     }
 
     private function normSubmitted(array $v): array
@@ -636,7 +646,9 @@ class ItemController extends Controller
             $final[(int) $ex->id] = $this->normSaved($ex);
         }
 
+        $saved = $final;
         $changed = [];
+
         foreach ($submitted as $v) {
             $id = (int) ($v['id'] ?? 0);
             if (!isset($final[$id]) || !array_key_exists('partNo', $v)) continue;
@@ -652,13 +664,16 @@ class ItemController extends Controller
 
         foreach ($changed as $id) {
             foreach (self::UNIQUE_VARIANT_FIELDS as $field => [$label]) {
-                $key = $this->dupKey($field, $final[$id]);
-                if ($key === null) continue;
+                // only check what was edited, so old data doesn't block a photo update
+                $touched = $final[$id][$field] !== $saved[$id][$field]
+                    || $final[$id]['color'] !== $saved[$id]['color'];
+
+                if (!$touched) continue;
 
                 foreach ($final as $otherId => $vals) {
-                    if ((int) $otherId !== $id && $this->dupKey($field, $vals) === $key) {
-                        return "Variant {$codes[$id]}: {$label}" . $this->scopeNote($field)
-                            . " is already used by variant {$codes[$otherId]}.";
+                    if ((int) $otherId !== $id && $this->clashes($field, $final[$id], $vals)) {
+                        return "Variant {$codes[$id]}: {$label} is already used by variant {$codes[$otherId]}"
+                            . $this->scopeNote($field) . '.';
                     }
                 }
             }
@@ -669,18 +684,12 @@ class ItemController extends Controller
 
     private function variantsError(array $variants, $existing = null): ?string
     {
-        $seen = [];
-
         // declined variants don't block a new request
-        foreach (($existing ?? collect())->where('is_approved', '!=', self::STATUS_DECLINED) as $ex) {
-            $vals = $this->normSaved($ex);
-
-            foreach (self::UNIQUE_VARIANT_FIELDS as $field => [$label]) {
-                if (($key = $this->dupKey($field, $vals)) !== null) {
-                    $seen[$field][$key] = true;
-                }
-            }
-        }
+        $others = ($existing ?? collect())
+            ->where('is_approved', '!=', self::STATUS_DECLINED)
+            ->map(fn ($ex) => $this->normSaved($ex))
+            ->values()
+            ->all();
 
         foreach (array_values($variants) as $i => $v) {
             $vals = $this->normSubmitted($v);
@@ -690,15 +699,15 @@ class ItemController extends Controller
             }
 
             foreach (self::UNIQUE_VARIANT_FIELDS as $field => [$label]) {
-                $key = $this->dupKey($field, $vals);
-                if ($key === null) continue;
-
-                if (isset($seen[$field][$key])) {
-                    return 'Variant ' . ($i + 1) . ": {$label} \"" . trim((string) $v[$field]) . '"'
-                        . $this->scopeNote($field) . ' is already used in this item.';
+                foreach ($others as $other) {
+                    if ($this->clashes($field, $vals, $other)) {
+                        return 'Variant ' . ($i + 1) . ": {$label} \"" . trim((string) $v[$field])
+                            . '" is already used in this item' . $this->scopeNote($field) . '.';
+                    }
                 }
-                $seen[$field][$key] = true;
             }
+
+            $others[] = $vals;
         }
 
         return null;
