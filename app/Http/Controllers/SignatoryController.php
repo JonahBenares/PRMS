@@ -48,32 +48,6 @@ class SignatoryController extends Controller
         ]);
     }
 
-    // Power User can only ADD employees to an existing signatory:
-    // name, order and default employees must stay the same and no employee may be removed
-    private function checkPowerUserUpdate(Request $request, Signatory $signatory)
-    {
-        $signatory->load('employees:employees.id');
-
-        $currentIds      = $this->ids($signatory->employees->pluck('id'));
-        $currentDefaults = $this->ids(
-            $signatory->employees->filter(fn ($e) => (int) $e->pivot->default === 1)->pluck('id')
-        );
-        $incomingIds     = $this->ids($request->input('employee_ids', []));
-
-        if (trim((string) $request->signatory_name) !== $signatory->signatory_name
-            || (int) $request->order_no !== (int) $signatory->order_no) {
-            abort(403, 'You are not allowed to change the signatory name or order.');
-        }
-
-        if (array_diff($currentIds, $incomingIds)) {
-            abort(403, 'You are not allowed to remove employees.');
-        }
-
-        if ($this->ids($request->input('default_employee_ids', [])) !== $currentDefaults) {
-            abort(403, 'You are not allowed to change the default employees.');
-        }
-    }
-
     // [employee_id => ['default' => 1|0]] for sync()
     private function employeeData(Request $request): array
     {
@@ -158,10 +132,11 @@ class SignatoryController extends Controller
             ->get();
     }
 
+    // Admin and Power User
     public function store(Request $request)
     {
-        if (!$this->isAdmin($request)) {
-            abort(403, 'Only an Admin can add a signatory.');
+        if (!$this->isAdmin($request) && !$this->isPowerUser($request)) {
+            abort(403, 'You are not allowed to add a signatory.');
         }
 
         $request->validate([
@@ -188,15 +163,14 @@ class SignatoryController extends Controller
         return response()->json($signatory->load('employees:employees.id,employees.employee_name'));
     }
 
+    // Admin only
     public function update(Request $request, $id)
     {
-        $signatory = Signatory::findOrFail($id);
-
-        if ($this->isPowerUser($request)) {
-            $this->checkPowerUserUpdate($request, $signatory);
-        } elseif (!$this->isAdmin($request)) {
-            abort(403, 'You are not allowed to edit signatories.');
+        if (!$this->isAdmin($request)) {
+            abort(403, 'Only an Admin can edit a signatory.');
         }
+
+        $signatory = Signatory::findOrFail($id);
 
         $this->validateEmployees($request);
         $this->checkOrder($signatory->company_location_id, $request->order_no, $signatory->id);
@@ -212,6 +186,7 @@ class SignatoryController extends Controller
         return response()->json($signatory->load('employees:employees.id,employees.employee_name'));
     }
 
+    // Admin only
     public function destroy(Request $request, $id)
     {
         if (!$this->isAdmin($request)) {
@@ -230,7 +205,7 @@ class SignatoryController extends Controller
         return response()->json(['message' => 'Signatory deleted successfully.']);
     }
 
-    // Drag & drop / "Fix order": ids = signatory ids in the new order, top to bottom
+    // Drag & drop / "Fix order" (Admin only): ids = signatory ids in the new order, top to bottom
     public function reorder(Request $request)
     {
         if (!$this->isAdmin($request)) {

@@ -30,7 +30,7 @@ const normalize = (str) => (str || '').trim().toLowerCase()
 // -------------------
 // ROLES (the logged-in user comes from /api/user, same as Employees.vue)
 //   Admin      -> all features
-//   Power User -> view + ADD employees to an existing signatory
+//   Power User -> view + ADD signatories
 //   anyone else -> view only
 // The server enforces the same rules, this only hides what the user can't do.
 // -------------------
@@ -49,7 +49,7 @@ const getCurrentUser = async () => {
 const role = computed(() => normalize(currentUser.value?.role))
 const isAdmin = computed(() => role.value === 'admin')
 const isPowerUser = computed(() => role.value === 'power user')
-const canEdit = computed(() => isAdmin.value || isPowerUser.value)
+const canAdd = computed(() => isAdmin.value || isPowerUser.value)
 
 const roleLabel = computed(() => isAdmin.value ? 'Admin' : isPowerUser.value ? 'Power User' : 'View only')
 const roleBadgeClass = computed(() =>
@@ -249,7 +249,7 @@ const dragIndex = ref(null)
 const overIndex = ref(null)
 
 const displayList = computed(() => isReordering.value ? draftList.value : signatories.value)
-const columnCount = computed(() => 3 + (canEdit.value ? 1 : 0) + (isReordering.value ? 1 : 0))
+const columnCount = computed(() => 3 + (isAdmin.value ? 1 : 0) + (isReordering.value ? 1 : 0))
 
 const hasOrderChanges = computed(() =>
     draftList.value.some((s, i) =>
@@ -337,7 +337,6 @@ const onDrop = (i) => {
 const showModal = ref(false);
 const isEdit = ref(false);
 const newEmployeeIds = ref([]);
-const originalEmployeeIds = ref([]) // employees the signatory already had when the modal was opened
 const permissionError = ref('')
 const modalSignatory = reactive({
     id: null,
@@ -348,9 +347,8 @@ const modalSignatory = reactive({
 });
 const errors = reactive({ signatory_name: "", order_no: "", employee_ids: "", default_employee_ids: "" });
 
-// Power User editing: only "add employees" is allowed (name, order, default and removals are locked)
-const limitedEdit = computed(() => isEdit.value && !isAdmin.value)
-const canRemoveEmployee = (id) => isAdmin.value || !originalEmployeeIds.value.includes(id)
+// add = Admin and Power User, edit = Admin only
+const hasModalPermission = computed(() => isEdit.value ? isAdmin.value : canAdd.value)
 
 const clearErrors = () => {
     Object.assign(errors, { signatory_name: "", order_no: "", employee_ids: "", default_employee_ids: "" })
@@ -376,7 +374,7 @@ watch(() => modalSignatory.default_employee_ids.length, (count) => {
 })
 
 const canSave = computed(() => {
-    if (isSaving.value) return false
+    if (isSaving.value || !hasModalPermission.value) return false
 
     const name = (modalSignatory.signatory_name || '').trim()
 
@@ -414,8 +412,6 @@ const addEmployees = () => {
 }
 
 const removeEmployee = (id) => {
-    if (!canRemoveEmployee(id)) return
-
     modalSignatory.employee_ids = modalSignatory.employee_ids.filter(x => x !== id)
     modalSignatory.default_employee_ids = modalSignatory.default_employee_ids.filter(x => x !== id)
     ensureDefault()
@@ -425,7 +421,7 @@ const removeEmployee = (id) => {
 // MODAL ACTIONS
 // -------------------
 const openAddModal = () => {
-    if (!isAdmin.value) return
+    if (!canAdd.value) return
 
     isEdit.value = false;
     Object.assign(modalSignatory, {
@@ -435,14 +431,13 @@ const openAddModal = () => {
         employee_ids: [],
         default_employee_ids: []
     });
-    originalEmployeeIds.value = [];
     newEmployeeIds.value = [];
     clearErrors();
     showModal.value = true;
 };
 
 const openEditModal = (signatory) => {
-    if (!canEdit.value) return
+    if (!isAdmin.value) return
 
     isEdit.value = true;
     Object.assign(modalSignatory, {
@@ -452,7 +447,6 @@ const openEditModal = (signatory) => {
         employee_ids: assignedIds(signatory),
         default_employee_ids: defaultIds(signatory)
     });
-    originalEmployeeIds.value = assignedIds(signatory);
     newEmployeeIds.value = [];
     clearErrors();
     showModal.value = true;
@@ -462,9 +456,7 @@ const openEditModal = (signatory) => {
 // SAVE
 // -------------------
 const saveSignatory = async () => {
-    if (isSaving.value) return
-    if (!isEdit.value && !isAdmin.value) return // only an Admin can add a signatory
-    if (isEdit.value && !canEdit.value) return
+    if (isSaving.value || !hasModalPermission.value) return
 
     clearErrors()
 
@@ -620,10 +612,11 @@ const deleteSignatory = async (signatory) => {
                         </p>
                     </div>
 
-                    <!-- Admin only: Edit Order / Add Signatory -->
-                    <div v-if="isReady && isAdmin" class="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+                    <!-- Edit Order: Admin. Add Signatory: Admin and Power User -->
+                    <div v-if="isReady && canAdd" class="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
                         <template v-if="!isReordering">
                             <button
+                                v-if="isAdmin"
                                 @click="startReorder"
                                 :disabled="signatories.length < 2"
                                 class="w-full sm:w-auto inline-flex items-center justify-center gap-2
@@ -708,8 +701,8 @@ const deleteSignatory = async (signatory) => {
                                     <th v-if="isReordering" class="px-3 py-3 w-1"></th>
                                     <th class="px-6 py-3 w-1">Order</th>
                                     <th class="px-6 py-3">Signatory</th>
-                                    <th class="px-6 py-3" :class="canEdit ? '' : 'w-1/2'">Employees</th>
-                                    <th v-if="canEdit" class="px-6 py-3 w-1">
+                                    <th class="px-6 py-3" :class="isAdmin ? '' : 'w-1/2'">Employees</th>
+                                    <th v-if="isAdmin" class="px-6 py-3 w-1">
                                         <div class="flex justify-center">
                                             <Bars3Icon class="size-4" />
                                         </div>
@@ -784,19 +777,18 @@ const deleteSignatory = async (signatory) => {
                                         <span v-else class="text-gray-400">—</span>
                                     </td>
 
-                                    <!-- Actions: Admin = edit + delete, Power User = edit (add employees only) -->
-                                    <td v-if="canEdit" class="px-6 py-2 text-right">
+                                    <!-- Actions: Admin only -->
+                                    <td v-if="isAdmin" class="px-6 py-2 text-right">
                                         <div v-if="!isReordering" class="inline-flex items-center gap-1">
                                             <button
                                                 @click="openEditModal(signatory)"
                                                 class="inline-flex items-center justify-center p-2 rounded-md text-blue-600 hover:bg-blue-50"
-                                                :title="isAdmin ? 'Edit' : 'Add employees'"
+                                                title="Edit"
                                             >
                                                 <PencilSquareIcon class="w-4 h-4" />
                                             </button>
 
                                             <button
-                                                v-if="isAdmin"
                                                 @click="deleteSignatory(signatory)"
                                                 :disabled="isSaving"
                                                 class="inline-flex items-center justify-center p-2 rounded-md text-red-600 hover:bg-red-50
@@ -826,7 +818,7 @@ const deleteSignatory = async (signatory) => {
         <Teleport to="body">
         <modal v-model="showModal">
             <template #title>
-                {{ !isEdit ? 'Add Signatory' : (limitedEdit ? 'Add Employees' : 'Edit Signatory') }}
+                {{ isEdit ? 'Edit Signatory' : 'Add Signatory' }}
             </template>
 
             <template #close-icon>
@@ -834,19 +826,11 @@ const deleteSignatory = async (signatory) => {
             </template>
 
             <div class="flex flex-col gap-4">
-                <p
-                    v-if="limitedEdit"
-                    class="rounded-lg bg-blue-50 border border-blue-200 px-3 py-2 text-xs text-blue-800"
-                >
-                    You can only add employees to this signatory.
-                </p>
-
                 <div>
                     <label class="text-sm font-medium">Signatory Name <span class="text-red-500">*</span></label>
                     <input
                         v-model="modalSignatory.signatory_name"
-                        :disabled="limitedEdit"
-                        :class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed', errors.signatory_name ? 'input-error' : '']"
+                        :class="['mt-1 w-full border rounded-lg px-3 py-2 text-sm', errors.signatory_name ? 'input-error' : '']"
                         placeholder="e.g. Prepared By"
                     />
                     <span v-if="errors.signatory_name" class="text-red-500 text-xs">
@@ -860,8 +844,7 @@ const deleteSignatory = async (signatory) => {
                         type="number"
                         min="1"
                         v-model.number="modalSignatory.order_no"
-                        :disabled="limitedEdit"
-                        :class="['mt-1 w-24 block border rounded-lg px-3 py-2 text-sm disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed', errors.order_no ? 'input-error' : '']"
+                        :class="['mt-1 w-24 block border rounded-lg px-3 py-2 text-sm', errors.order_no ? 'input-error' : '']"
                     />
                     <span v-if="errors.order_no" class="text-red-500 text-xs">
                         {{ errors.order_no }}
@@ -880,21 +863,16 @@ const deleteSignatory = async (signatory) => {
                         >
                             <span>{{ employeeName(id) }}</span>
 
-                            <label
-                                class="ml-auto flex items-center gap-1 text-xs text-gray-500"
-                                :class="limitedEdit ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'"
-                            >
+                            <label class="ml-auto flex items-center gap-1 text-xs text-gray-500 cursor-pointer">
                                 <input
                                     type="checkbox"
                                     :value="id"
-                                    :disabled="limitedEdit"
                                     v-model="modalSignatory.default_employee_ids"
                                 />
                                 Default
                             </label>
 
                             <button
-                                v-if="canRemoveEmployee(id)"
                                 @click="removeEmployee(id)"
                                 class="ml-2 text-red-500 hover:text-red-700"
                                 title="Remove"
