@@ -15,10 +15,12 @@ return new class extends Migration
             $table->id();
             $table->foreignId('item_id')->default(0)->index();
             $table->string('variant_item_code')->nullable()->unique();
-            $table->string('uom')->nullable();
+            $table->string('part_no')->nullable();
+            $table->string('part_no_semt')->nullable();
+            $table->string('part_no_nkk')->nullable();
+            $table->string('part_no_niigata')->nullable();
             $table->string('type')->nullable();
             $table->string('model')->nullable();
-            $table->string('part_no')->nullable();
             $table->string('size')->nullable();
             $table->string('color')->nullable();
             $table->string('material')->nullable();
@@ -28,10 +30,11 @@ return new class extends Migration
             $table->string('img2')->nullable();
             $table->string('img3')->nullable();
 
-            // approval (0 = pending, 1 = approved)
+            // approval (0 = pending, 1 = approved, 2 = declined)
             $table->tinyInteger('is_approved')->default(0)->index();
             $table->foreignId('approved_by')->nullable()->index();   // employees.id of the approver
             $table->timestamp('approved_date')->nullable();
+            $table->text('remarks')->nullable();
 
             $table->timestamps();
         });

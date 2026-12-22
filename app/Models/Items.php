@@ -19,6 +19,7 @@ class Items extends Model
         'is_approved',
         'approved_by',
         'approved_date',
+        'remarks',
     ];
 
     public function item_variants(){

@@ -163,21 +163,45 @@ const subCategoryError = computed(() => hasVariants.value && !selectedSubCategor
 const descriptionError = computed(() => hasVariants.value && !hasItemDescription.value);
 
 /* ------------------- VARIANT FIELD DEFINITIONS ------------------- */
-// Order here = order shown in the form
+// Order here = order shown in the form.
+// span: Material and Rating take 2 columns each so the last row is as wide as the others.
 const fieldDefs = [
 	{ key: "partNo", label: "Part No" },
+	{ key: "partNoSemt", label: "Part No SEMT" },
+	{ key: "partNoNkk", label: "Part No NKK" },
+	{ key: "partNoNiigata", label: "Part No Niigata" },
 	{ key: "type", label: "Type" },
 	{ key: "model", label: "Model" },
-	{ key: "uom", label: "UOM" },
 	{ key: "size", label: "Size" },
 	{ key: "color", label: "Color" },
-	{ key: "material", label: "Material" },
-	{ key: "rating", label: "Rating" }
+	{ key: "material", label: "Material", span: "md:col-span-2" },
+	{ key: "rating", label: "Rating", span: "md:col-span-2" }
 ];
 
 // Fields that must be unique across the variants of one item.
-// Remove a key here if it is allowed to repeat (UOM and Other Specs are left out on purpose).
-const uniqueFields = ["partNo", "type", "model", "size", "color", "material", "rating"];
+// Remove a key here if it is allowed to repeat.
+const uniqueFields = [
+	"partNo", "partNoSemt", "partNoNkk", "partNoNiigata",
+	"type", "model", "size", "color", "material", "rating", "otherSpecs"
+];
+
+// Type and Model may repeat as long as the Color is different.
+// They only count as duplicates when the Color is the same too.
+const colorScopedFields = ["type", "model"];
+
+const norm = (val) => (val || "").toString().trim().toLowerCase();
+
+// Value used to compare one field between variants (null = empty, never a duplicate)
+const dupKey = (v, field) => {
+	const val = norm(v[field]);
+	if (!val) return null;
+	return colorScopedFields.includes(field) ? `${val}||${norm(v.color)}` : val;
+};
+
+const dupMessage = (field) =>
+	colorScopedFields.includes(field)
+		? "Already used with the same color in another variant."
+		: "Already used in another variant.";
 
 /* ------------------- VARIANTS ------------------- */
 const canAddVariant = computed(() =>
@@ -199,12 +223,14 @@ const addVariant = () => {
 		expanded: true,
 		variant_item_code: makeVariantCode(variants.value.length),
 		partNo: "",
+		partNoSemt: "",
+		partNoNkk: "",
+		partNoNiigata: "",
 		type: "",
 		model: "",
 		size: "",
 		color: "",
 		material: "",
-		uom: "",
 		rating: "",
 		otherSpecs: "",
 		images: [{ url: "" }, { url: "" }, { url: "" }]
@@ -239,8 +265,9 @@ const toggleAll = () => {
 // Empty = no text value in any field (images don't count as a description)
 const isVariantEmpty = (v) =>
 	![
-		v.partNo, v.type, v.model, v.size, v.color,
-		v.material, v.uom, v.rating, v.otherSpecs
+		v.partNo, v.partNoSemt, v.partNoNkk, v.partNoNiigata,
+		v.type, v.model, v.size, v.color,
+		v.material, v.rating, v.otherSpecs
 	].some(f => f && f.toString().trim() !== "");
 
 /* ------------------- PER-FIELD DUPLICATE CHECK ------------------- */
@@ -252,14 +279,14 @@ const duplicateFieldMap = computed(() => {
 		const seen = {};
 
 		variants.value.forEach((v, i) => {
-			const val = (v[field] || "").toString().trim().toLowerCase();
-			if (!val) return;
+			const key = dupKey(v, field);
+			if (key === null) return;
 
-			if (val in seen) {
+			if (key in seen) {
 				result[i].add(field);
-				result[seen[val]].add(field);
+				result[seen[key]].add(field);
 			} else {
-				seen[val] = i;
+				seen[key] = i;
 			}
 		});
 	});
@@ -316,12 +343,14 @@ const saveItem = async () => {
 		variants.value.forEach((variant, vIndex) => {
 			formData.append(`variants[${vIndex}][variant_item_code]`, variant.variant_item_code);
 			formData.append(`variants[${vIndex}][partNo]`, variant.partNo);
+			formData.append(`variants[${vIndex}][partNoSemt]`, variant.partNoSemt);
+			formData.append(`variants[${vIndex}][partNoNkk]`, variant.partNoNkk);
+			formData.append(`variants[${vIndex}][partNoNiigata]`, variant.partNoNiigata);
 			formData.append(`variants[${vIndex}][type]`, variant.type);
 			formData.append(`variants[${vIndex}][model]`, variant.model);
 			formData.append(`variants[${vIndex}][size]`, variant.size);
 			formData.append(`variants[${vIndex}][color]`, variant.color);
 			formData.append(`variants[${vIndex}][material]`, variant.material);
-			formData.append(`variants[${vIndex}][uom]`, variant.uom);
 			formData.append(`variants[${vIndex}][rating]`, variant.rating);
 			formData.append(`variants[${vIndex}][otherSpecs]`, variant.otherSpecs);
 
@@ -513,14 +542,14 @@ const saveItem = async () => {
 						</p>
 
 						<div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-							<div v-for="f in fieldDefs" :key="f.key">
+							<div v-for="f in fieldDefs" :key="f.key" :class="f.span">
 								<label :class="['form-label', isDup(index, f.key) ? '!text-red-600' : '']">
 									{{ f.label }}
 								</label>
 								<input v-model="variant[f.key]"
 									:class="['form-input', isDup(index, f.key) ? '!border-red-500 !bg-red-50 ring-1 ring-red-300' : '']" />
 								<p v-if="isDup(index, f.key)" class="text-xs text-red-600 mt-1">
-									Already used in another variant.
+									{{ dupMessage(f.key) }}
 								</p>
 							</div>
 						</div>
@@ -528,8 +557,14 @@ const saveItem = async () => {
 						<!-- Other specs + images side by side -->
 						<div class="grid md:grid-cols-2 gap-4">
 							<div>
-								<label class="form-label">Other Specs</label>
-								<textarea v-model="variant.otherSpecs" rows="4" class="form-input"></textarea>
+								<label :class="['form-label', isDup(index, 'otherSpecs') ? '!text-red-600' : '']">
+									Other Specs
+								</label>
+								<textarea v-model="variant.otherSpecs" rows="4"
+									:class="['form-input', isDup(index, 'otherSpecs') ? '!border-red-500 !bg-red-50 ring-1 ring-red-300' : '']"></textarea>
+								<p v-if="isDup(index, 'otherSpecs')" class="text-xs text-red-600 mt-1">
+									{{ dupMessage('otherSpecs') }}
+								</p>
 							</div>
 
 							<div>

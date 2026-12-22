@@ -9,16 +9,16 @@ import {
 	PlusIcon, ChevronDownIcon, PencilSquareIcon, Bars3Icon
 } from '@heroicons/vue/24/solid'
 
-// -------------------
-// ROLE: comes from the items API (checked by the server on every fetch)
-// -------------------
 const isAdmin = ref(false)
-
-// the actions column is shown to everyone (Add / Edit for all, Approve for admin)
 const colCount = 5
 
+// is_approved: 0 = pending, 1 = approved, 2 = declined
+const PENDING = 0
+const APPROVED = 1
+const DECLINED = 2
+
 // -------------------
-// SERVER-SIDE TABLE (search / page / per_page all handled by the API)
+// SERVER-SIDE TABLE
 // -------------------
 const items = ref([])
 const search = ref('')
@@ -28,12 +28,38 @@ const total = ref(0)
 const lastPage = ref(1)
 const loading = ref(false)
 
+const status = ref('all')
+const statusTabs = [
+	{ value: 'all', label: 'All' },
+	{ value: 'pending', label: 'Pending' },
+	{ value: 'declined', label: 'Declined' },
+]
+const STATUS_CODE = { pending: PENDING, declined: DECLINED }
+
+const columns = [
+	{ key: 'item_code', label: 'Item Code', class: 'pl-6 pr-4 w-32' },
+	{ key: 'item_description', label: 'Description', class: 'px-4' },
+	{ key: 'category_name', label: 'Category', class: 'px-4 w-40' },
+	{ key: 'sub_cat_name', label: 'Subcategory', class: 'px-4 w-40' },
+]
+
+const sortBy = ref('')
+const sortDir = ref('asc')
+
+const toggleSort = (key) => {
+	if (sortBy.value === key) {
+		sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc'
+	} else {
+		sortBy.value = key
+		sortDir.value = 'asc'
+	}
+}
+
 let controller = null
 let requestId = 0
 let searchTimer = null
 
 const fetchData = async () => {
-	// cancel the previous request so old responses can't overwrite new ones
 	if (controller) controller.abort()
 	controller = new AbortController()
 	const myId = ++requestId
@@ -44,6 +70,9 @@ const fetchData = async () => {
 		const res = await axios.get('/api/items', {
 			params: {
 				search: search.value.trim(),
+				status: status.value,
+				sort_by: sortBy.value,
+				sort_dir: sortDir.value,
 				page: page.value,
 				per_page: perPage.value
 			},
@@ -53,12 +82,16 @@ const fetchData = async () => {
 		if (myId !== requestId) return
 
 		isAdmin.value = !!res.data.is_admin
-
 		items.value = res.data.data
 		total.value = res.data.total
 		lastPage.value = res.data.last_page
 
-		// current page no longer exists (results shrank): jump to the last one
+		if (status.value !== 'all') {
+			items.value.forEach(i => {
+				if (variantsOf(i).length) expanded.value[i.id] = true
+			})
+		}
+
 		if (res.data.last_page > 0 && page.value > res.data.last_page) {
 			page.value = res.data.last_page
 		}
@@ -70,23 +103,20 @@ const fetchData = async () => {
 	}
 }
 
-// typing in the search box: wait a moment, go back to page 1, then fetch
 watch(search, () => {
 	clearTimeout(searchTimer)
 	searchTimer = setTimeout(() => {
-		if (page.value !== 1) page.value = 1   // the page watcher fetches
+		if (page.value !== 1) page.value = 1
 		else fetchData()
 	}, 350)
 })
 
-// changing the page size also goes back to page 1
-watch(perPage, () => {
+watch([status, sortBy, sortDir, perPage], () => {
 	if (page.value !== 1) page.value = 1
 	else fetchData()
 })
 
 watch(page, fetchData)
-
 onMounted(fetchData)
 
 onUnmounted(() => {
@@ -95,68 +125,82 @@ onUnmounted(() => {
 })
 
 // -------------------
-// APPROVE (admin only)
+// APPROVE / DECLINE (admin only)
 // -------------------
-const approvingId = ref(null)
-const approvingVariantId = ref(null)
+const busy = ref('')
+const isBusy = (key) => busy.value === key
+const declining = ref(null)   // { key, url, title }
+const declineReason = ref('')
+const reasonBox = ref(null)
 
-// approve a pending ITEM + all of its variants
-// (an already-approved item never gets this button: its pending variants are approved one by one)
-const approveItem = async (item) => {
-	if (!isAdmin.value || approvingId.value) return
+// put the cursor in the box as soon as the modal opens
+watch(reasonBox, (box) => box?.focus())
 
-	if (!confirm(`Approve item ${item.item_code} and all its variants?`)) return
-
+const send = async (key, url, body = {}) => {
 	try {
-		approvingId.value = item.id
-		await axios.post(`/api/items/${item.id}/approve`)
+		busy.value = key
+		await axios.post(url, body)
+		declining.value = null
 		await fetchData()
 	} catch (error) {
-		console.error('Error approving item:', error)
-		alert(error.response?.data?.message || 'Failed to approve item')
+		console.error(error)
+		alert(error.response?.data?.message || 'Action failed')
 	} finally {
-		approvingId.value = null
+		busy.value = ''
 	}
 }
 
-// approve ONE variant (the item must already be approved)
-const approveVariant = async (item, v) => {
-	if (!isAdmin.value || approvingVariantId.value) return
+const approveItem = (item) => {
+	if (busy.value || !confirm(`Approve item ${item.item_code} and its pending variants?`)) return
+	send(`item-approve-${item.id}`, `/api/items/${item.id}/approve`)
+}
 
-	if (!confirm(`Approve variant ${v.variant_item_code}?`)) return
+const approveVariant = (item, v) => {
+	if (busy.value || !confirm(`Approve variant ${v.variant_item_code}?`)) return
+	send(`variant-approve-${v.id}`, `/api/items/${item.id}/variants/${v.id}/approve`)
+}
 
-	try {
-		approvingVariantId.value = v.id
-		await axios.post(`/api/items/${item.id}/variants/${v.id}/approve`)
-		await fetchData()
-	} catch (error) {
-		console.error('Error approving variant:', error)
-		alert(error.response?.data?.message || 'Failed to approve variant')
-	} finally {
-		approvingVariantId.value = null
+const declineItem = (item) => {
+	declineReason.value = ''
+	declining.value = {
+		key: `item-decline-${item.id}`,
+		url: `/api/items/${item.id}/decline`,
+		title: `Decline item ${item.item_code} and all its variants`
 	}
 }
 
+const declineVariant = (item, v) => {
+	declineReason.value = ''
+	declining.value = {
+		key: `variant-decline-${v.id}`,
+		url: `/api/items/${item.id}/variants/${v.id}/decline`,
+		title: `Decline variant ${v.variant_item_code}`
+	}
+}
+
+const submitDecline = () => {
+	const remarks = declineReason.value.trim()
+	if (!remarks || busy.value) return
+	send(declining.value.key, declining.value.url, { remarks })
+}
+
 // -------------------
-// EXPAND / COLLAPSE VARIANTS
+// EXPAND / COLLAPSE
 // -------------------
 const expanded = ref({})
-
 const variantsOf = (item) => item.item_variants || []
 
-const toggleVariants = (id) => {
-	expanded.value[id] = !expanded.value[id]
+const visibleVariants = (item) => {
+	const all = variantsOf(item)
+	if (status.value === 'all' || item.is_approved !== APPROVED) return all
+	return all.filter(v => v.is_approved === STATUS_CODE[status.value])
 }
 
-// clicking anywhere on the item row toggles it (only if it has variants)
 const onRowClick = (item) => {
-	if (variantsOf(item).length) toggleVariants(item.id)
+	if (variantsOf(item).length) expanded.value[item.id] = !expanded.value[item.id]
 }
 
-// only items that actually have variants can expand
-const expandableItems = computed(() =>
-	items.value.filter(i => variantsOf(i).length > 0)
-)
+const expandableItems = computed(() => items.value.filter(i => variantsOf(i).length > 0))
 
 const allExpanded = computed(() =>
 	expandableItems.value.length > 0 &&
@@ -168,26 +212,22 @@ const toggleAll = () => {
 	expandableItems.value.forEach(i => (expanded.value[i.id] = open))
 }
 
-// -------------------
-// OTHER SPECS: click to show the full text
-// -------------------
 const openSpecs = ref({})
-
-const toggleSpecs = (id) => {
-	openSpecs.value[id] = !openSpecs.value[id]
-}
-
+const toggleSpecs = (id) => (openSpecs.value[id] = !openSpecs.value[id])
 const hasSpecs = (v) => !!(v.other_specs && String(v.other_specs).trim())
 
 // -------------------
 // IMAGES + HOVER PREVIEW
 // -------------------
+// ?v= forces the browser to reload a replaced photo
 const imagesOf = (v) =>
-	[v.img1, v.img2, v.img3].filter(Boolean).map(n => `/storage/items/${n}`)
+	[v.img1, v.img2, v.img3]
+		.filter(Boolean)
+		.map(n => `/storage/items/${n}?v=${Date.parse(v.updated_at) || 0}`)
 
 const dash = (val) => (val !== null && val !== undefined && String(val).trim() !== '' ? val : '—')
 
-const IMG_SIZE = 220   // width/height of each enlarged photo (px)
+const IMG_SIZE = 220
 const GAP = 8
 const PAD = 8
 
@@ -202,30 +242,23 @@ const showPreview = (e, v) => {
 }
 
 const movePreview = (e) => {
-	if (!hoverImages.value.length) return
-	hoverMouse.value = { x: e.clientX, y: e.clientY }
+	if (hoverImages.value.length) hoverMouse.value = { x: e.clientX, y: e.clientY }
 }
 
-const hidePreview = () => {
-	hoverImages.value = []
-}
+const hidePreview = () => (hoverImages.value = [])
 
-// keeps the preview next to the cursor but always inside the screen
 const previewStyle = computed(() => {
 	const n = hoverImages.value.length
 	const width = n * IMG_SIZE + (n - 1) * GAP + PAD * 2
 	const height = IMG_SIZE + PAD * 2
-
 	const { x, y } = hoverMouse.value
-	const vw = window.innerWidth
-	const vh = window.innerHeight
 
 	let left = x + 18
-	if (left + width > vw - 8) left = x - width - 18
+	if (left + width > window.innerWidth - 8) left = x - width - 18
 	left = Math.max(8, left)
 
 	let top = y + 18
-	if (top + height > vh - 8) top = vh - height - 8
+	if (top + height > window.innerHeight - 8) top = window.innerHeight - height - 8
 	top = Math.max(8, top)
 
 	return { left: `${left}px`, top: `${top}px`, zIndex: 9999 }
@@ -238,12 +271,25 @@ const previewStyle = computed(() => {
 			<div class="bg-white border border-white/20 rounded-2xl shadow-xl max-w-6xl mx-auto">
 
 				<!-- Header -->
-				<div class="px-6 py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-					<div>
-						<h2 class="text-2xl font-bold text-gray-600">Item List</h2>
+				<div class="px-6 py-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+					<div class="flex items-center gap-4 flex-wrap">
+						<h2 class="text-2xl font-bold text-gray-600 whitespace-nowrap">Item List</h2>
+
+						<div class="flex items-center gap-2">
+							<button v-for="tab in statusTabs" :key="tab.value" @click="status = tab.value"
+								:class="['px-3 py-1.5 text-sm font-medium rounded-full border transition',
+									status === tab.value
+										? (tab.value === 'pending' ? 'bg-amber-100 text-amber-700 border-amber-300'
+											: tab.value === 'declined' ? 'bg-red-100 text-red-700 border-red-300'
+											: 'bg-blue-600 text-white border-blue-600')
+										: 'bg-white text-gray-600 hover:bg-gray-100']">
+								{{ tab.label }}
+							</button>
+						</div>
 					</div>
-					<div class="flex flex-col sm:flex-row sm:items-center gap-3 w-full sm:w-auto">
-						<div class="flex-1 sm:flex-none w-full sm:w-96">
+
+					<div class="flex flex-col sm:flex-row sm:items-center gap-3 w-full lg:w-auto">
+						<div class="flex-1 lg:flex-none w-full lg:w-80">
 							<searchbox v-model="search" />
 						</div>
 
@@ -252,41 +298,35 @@ const previewStyle = computed(() => {
 							{{ allExpanded ? 'Collapse all' : 'Expand all' }}
 						</button>
 
-						<!-- everyone can add (non-admin items go to admin for approval) -->
 						<a href="/masterfile/items/add"
-							class="w-full sm:w-auto inline-flex items-center justify-center gap-2
-							px-4 py-2 bg-blue-600 text-white text-sm font-medium
-							rounded-lg shadow hover:bg-blue-700 transition">
+							class="w-full sm:w-auto inline-flex items-center justify-center gap-2 whitespace-nowrap px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg shadow hover:bg-blue-700 transition">
 							<PlusIcon class="w-4 h-4" />
 							Add Item
 						</a>
 					</div>
 				</div>
 
-				<!-- Top Pagination -->
-				<div class="border-b">
-					<pagination
-						:page="page"
-						:per-page="perPage"
-						:last-page="lastPage"
-						:total="total"
-						@update:page="page = $event"
-						@update:perPage="perPage = $event"
-					/>
+				<div class="border-b border-t">
+					<pagination :page="page" :per-page="perPage" :last-page="lastPage" :total="total"
+						@update:page="page = $event" @update:perPage="perPage = $event" />
 				</div>
 
 				<!-- Table -->
-				<div :class="['overflow-hidden transition-opacity', loading && items.length ? 'opacity-60' : '']">
-					<table class="min-w-full text-sm text-left">
+				<div :class="['overflow-x-auto transition-opacity', loading && items.length ? 'opacity-60' : '']">
+					<table class="w-full min-w-[960px] table-fixed text-sm text-left">
 						<thead class="bg-gray-100 sticky top-0 z-10">
 							<tr class="text-gray-600 uppercase text-xs tracking-wide">
-								<th class="pl-6 pr-4 py-3">Item Code</th>
-								<th class="px-4 py-3">Description</th>
-								<th class="px-4 py-3">Category</th>
-								<th class="px-4 py-3">Subcategory</th>
-
-								<!-- actions column -->
-								<th class="pl-4 pr-6 py-3 w-40">
+								<th v-for="col in columns" :key="col.key" :class="['py-3', col.class]"
+									:aria-sort="sortBy === col.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'">
+									<button type="button" @click="toggleSort(col.key)"
+										class="inline-flex items-center gap-1 uppercase font-bold hover:text-blue-600">
+										{{ col.label }}
+										<ChevronDownIcon :class="['w-3 h-3 transition',
+											sortBy === col.key ? 'text-blue-600' : 'opacity-30',
+											sortBy === col.key && sortDir === 'asc' ? 'rotate-180' : '']" />
+									</button>
+								</th>
+								<th class="pl-4 pr-6 py-3 w-60">
 									<div class="flex justify-end">
 										<Bars3Icon class="size-4" />
 									</div>
@@ -297,62 +337,54 @@ const previewStyle = computed(() => {
 						<tbody class="divide-y">
 							<template v-for="item in items" :key="item.id">
 
-								<!-- MAIN ITEM ROW (click anywhere to expand / collapse) -->
 								<tr @click="onRowClick(item)"
 									:class="['font-medium text-sm transition',
 										variantsOf(item).length ? 'cursor-pointer select-none' : '',
-										expanded[item.id] ? 'bg-blue-50/60' : 'hover:bg-gray-50']">
+										item.is_approved === DECLINED ? 'bg-red-100 hover:bg-red-200/70'
+										: expanded[item.id] ? 'bg-blue-50/60' : 'hover:bg-gray-50']"
+									:title="item.is_approved === DECLINED ? 'Declined' : null">
 
-									<td class="pl-6 pr-4 py-2 text-gray-800">
-										{{ item.item_code }}
-									</td>
+									<td class="pl-6 pr-4 py-2 text-gray-800">{{ item.item_code }}</td>
 
 									<td class="px-4 py-2">
 										<div class="flex items-center gap-2 flex-wrap">
 											<span>{{ item.item_description }}</span>
-											<span
-												class="text-xs font-semibold bg-blue-100 text-blue-700 rounded-full px-2 py-0.5 whitespace-nowrap">
+											<span class="text-xs font-semibold bg-blue-100 text-blue-700 rounded-full px-2 py-0.5 whitespace-nowrap">
 												{{ variantsOf(item).length }}
 												{{ variantsOf(item).length === 1 ? 'variant' : 'variants' }}
 											</span>
 
-											<!-- pending badges -->
-											<span v-if="!item.is_approved"
+											<span v-if="item.is_approved === PENDING"
 												class="text-xs font-semibold bg-amber-100 text-amber-700 rounded-full px-2 py-0.5 whitespace-nowrap">
 												Pending approval
 											</span>
-											<span v-else-if="item.pending_variants > 0"
-												class="text-xs font-semibold bg-amber-100 text-amber-700 rounded-full px-2 py-0.5 whitespace-nowrap">
-												{{ item.pending_variants }} pending
-												{{ item.pending_variants === 1 ? 'variant' : 'variants' }}
-											</span>
+											<template v-else-if="item.is_approved === APPROVED">
+												<span v-if="item.pending_variants > 0"
+													class="text-xs font-semibold bg-amber-100 text-amber-700 rounded-full px-2 py-0.5 whitespace-nowrap">
+													{{ item.pending_variants }} pending
+												</span>
+											</template>
 										</div>
+
 									</td>
 
-									<td class="px-4 py-2">
-										{{ item.category_name }}
-									</td>
+									<td class="px-4 py-2">{{ item.category_name }}</td>
+									<td class="px-4 py-2">{{ item.sub_cat_name }}</td>
 
-									<td class="px-4 py-2">
-										{{ item.sub_cat_name }}
-									</td>
-
-									<!-- actions -->
 									<td class="pl-4 pr-6 py-2">
 										<div class="flex items-center justify-end gap-2">
-											<!-- Approve: admin only, only while the ITEM itself is pending
-											     (approves the item + all its variants).
-											     Approved items with new variants: approve per variant below. -->
-											<button v-if="isAdmin && !item.is_approved"
-												@click.stop="approveItem(item)"
-												:disabled="approvingId === item.id"
-												class="px-3 py-1 text-xs font-medium text-white bg-green-600 rounded-md hover:bg-green-700 transition disabled:opacity-50">
-												{{ approvingId === item.id ? '...' : 'Approve' }}
-											</button>
+											<template v-if="isAdmin && item.is_approved === PENDING">
+												<button @click.stop="declineItem(item)" :disabled="!!busy"
+													class="px-3 py-1 text-xs font-medium text-white bg-red-600 rounded-md hover:bg-red-700 transition disabled:opacity-50">
+													Decline
+												</button>
+												<button @click.stop="approveItem(item)" :disabled="!!busy"
+													class="px-3 py-1 text-xs font-medium text-white bg-green-600 rounded-md hover:bg-green-700 transition disabled:opacity-50">
+													{{ isBusy(`item-approve-${item.id}`) ? '...' : 'Approve' }}
+												</button>
+											</template>
 
-											<!-- Edit: admin edits everything, others can only add variants -->
-											<a :href="`/masterfile/items/edit/${item.id}`"
-												@click.stop
+											<a :href="`/masterfile/items/edit/${item.id}`" @click.stop
 												class="p-2 -mr-2 rounded-md text-blue-600 hover:bg-blue-100 inline-flex"
 												:title="isAdmin ? 'Edit item and variants' : 'View item / add variants'">
 												<PencilSquareIcon class="w-4 h-4" />
@@ -361,16 +393,18 @@ const previewStyle = computed(() => {
 									</td>
 								</tr>
 
-								<!-- VARIANTS (nested) -->
+								<!-- VARIANTS -->
 								<tr v-if="expanded[item.id]">
 									<td :colspan="colCount" class="bg-gray-50 p-0">
-										<!-- 4px border + 20px left padding = 24px, same as the 24px on the right -->
 										<div class="border-l-4 border-blue-600 pl-5 pr-6 py-3 overflow-x-auto">
 											<table class="w-full text-xs">
 												<thead class="bg-blue-50 text-blue-800 font-semibold">
 													<tr>
 														<td class="px-2 py-2 whitespace-nowrap">Variant Code</td>
-														<td class="px-2 py-2">Part No</td>
+														<td class="px-2 py-2 whitespace-nowrap">Part No</td>
+														<td class="px-2 py-2 whitespace-nowrap">Part No SEMT</td>
+														<td class="px-2 py-2 whitespace-nowrap">Part No NKK</td>
+														<td class="px-2 py-2 whitespace-nowrap">Part No Niigata</td>
 														<td class="px-2 py-2">Type</td>
 														<td class="px-2 py-2">Model</td>
 														<td class="px-2 py-2">Size</td>
@@ -382,101 +416,119 @@ const previewStyle = computed(() => {
 													</tr>
 												</thead>
 												<tbody>
-													<tr v-for="v in variantsOf(item)" :key="v.id"
-														class="text-gray-600 border-t border-gray-200 hover:bg-white align-top">
-														<td class="px-2 py-2 whitespace-nowrap">
-															<span
-																class="text-xs border border-blue-200 bg-white text-blue-700 rounded px-2 py-0.5 font-medium">
-																{{ v.variant_item_code }}
-															</span>
-															<span v-if="!v.is_approved"
-																class="ml-1 text-[10px] font-semibold bg-amber-100 text-amber-700 rounded px-1.5 py-0.5">
-																Pending
-															</span>
-															<!-- approve this variant alone (item must already be approved) -->
-															<button v-if="isAdmin && !v.is_approved && item.is_approved"
-																@click="approveVariant(item, v)"
-																:disabled="approvingVariantId === v.id"
-																class="ml-1 text-[10px] font-medium text-white bg-green-600 rounded px-1.5 py-0.5 hover:bg-green-700 disabled:opacity-50">
-																{{ approvingVariantId === v.id ? '...' : 'Approve' }}
-															</button>
-														</td>
-														<td class="px-2 py-2">{{ dash(v.part_no) }}</td>
-														<td class="px-2 py-2">{{ dash(v.type) }}</td>
-														<td class="px-2 py-2">{{ dash(v.model) }}</td>
-														<td class="px-2 py-2">{{ dash(v.size) }}</td>
-														<td class="px-2 py-2">{{ dash(v.color) }}</td>
-														<td class="px-2 py-2">{{ dash(v.material) }}</td>
-														<td class="px-2 py-2">{{ dash(v.rating) }}</td>
+													<tr v-for="v in visibleVariants(item)" :key="v.id" :class="['text-gray-600 border-t border-gray-200 align-top',
+															v.is_approved === DECLINED ? 'bg-red-100' : 'hover:bg-white']"
+															:title="v.is_approved === DECLINED ? 'Declined' : null">
+															<td class="px-2 py-2 whitespace-nowrap">
+																<span class="text-xs border border-blue-200 bg-white text-blue-700 rounded px-2 py-0.5 font-medium">
+																	{{ v.variant_item_code }}
+																</span>
+																<span v-if="v.is_approved === PENDING"
+																	class="ml-1 text-[10px] font-semibold bg-amber-100 text-amber-700 rounded px-1.5 py-0.5">
+																	Pending
+																</span>
 
-														<!-- Other Specs: 2-line preview, click to expand -->
-														<td class="px-2 py-2 max-w-[220px]">
-															<p v-if="hasSpecs(v)"
-																@click="toggleSpecs(v.id)"
-																:class="['cursor-pointer whitespace-pre-line break-words',
-																	openSpecs[v.id] ? '' : 'line-clamp-2']"
-																:title="openSpecs[v.id] ? 'Click to collapse' : 'Click to read the full text'">
-																{{ v.other_specs }}
-															</p>
-															<span v-else class="text-gray-400">—</span>
-														</td>
+																<template v-if="isAdmin && v.is_approved === PENDING">
+																	<button @click="declineVariant(item, v)" :disabled="!!busy"
+																		class="ml-1 text-[10px] font-medium text-white bg-red-600 rounded px-1.5 py-0.5 hover:bg-red-700 disabled:opacity-50">
+																		Decline
+																	</button>
+																	<button v-if="item.is_approved === APPROVED" @click="approveVariant(item, v)" :disabled="!!busy"
+																		class="ml-1 text-[10px] font-medium text-white bg-green-600 rounded px-1.5 py-0.5 hover:bg-green-700 disabled:opacity-50">
+																		{{ isBusy(`variant-approve-${v.id}`) ? '...' : 'Approve' }}
+																	</button>
+																</template>
+															</td>
+															<td class="px-2 py-2">{{ dash(v.part_no) }}</td>
+															<td class="px-2 py-2">{{ dash(v.part_no_semt) }}</td>
+															<td class="px-2 py-2">{{ dash(v.part_no_nkk) }}</td>
+															<td class="px-2 py-2">{{ dash(v.part_no_niigata) }}</td>
+															<td class="px-2 py-2">{{ dash(v.type) }}</td>
+															<td class="px-2 py-2">{{ dash(v.model) }}</td>
+															<td class="px-2 py-2">{{ dash(v.size) }}</td>
+															<td class="px-2 py-2">{{ dash(v.color) }}</td>
+															<td class="px-2 py-2">{{ dash(v.material) }}</td>
+															<td class="px-2 py-2">{{ dash(v.rating) }}</td>
 
-														<!-- Images: hover anywhere here to see them enlarged -->
-														<td class="px-2 py-2">
-															<div v-if="imagesOf(v).length"
-																class="flex gap-1 p-1 -m-1 rounded cursor-zoom-in hover:bg-blue-50"
-																@mouseenter="showPreview($event, v)"
-																@mousemove="movePreview"
-																@mouseleave="hidePreview">
-																<img v-for="(url, i) in imagesOf(v)" :key="i" :src="url"
-																	loading="lazy" decoding="async"
-																	class="w-7 h-7 rounded object-cover border" />
-															</div>
-															<span v-else class="text-gray-400">—</span>
-														</td>
-													</tr>
+															<td class="px-2 py-2 max-w-[220px]">
+																<p v-if="hasSpecs(v)" @click="toggleSpecs(v.id)"
+																	:class="['cursor-pointer whitespace-pre-line break-words', openSpecs[v.id] ? '' : 'line-clamp-2']"
+																	:title="openSpecs[v.id] ? 'Click to collapse' : 'Click to read the full text'">
+																	{{ v.other_specs }}
+																</p>
+																<span v-else class="text-gray-400">—</span>
+															</td>
+
+															<td class="px-2 py-2">
+																<div v-if="imagesOf(v).length"
+																	class="flex gap-1 p-1 -m-1 rounded cursor-zoom-in hover:bg-blue-50"
+																	@mouseenter="showPreview($event, v)" @mousemove="movePreview"
+																	@mouseleave="hidePreview">
+																	<img v-for="(url, i) in imagesOf(v)" :key="i" :src="url"
+																		loading="lazy" decoding="async" class="w-7 h-7 rounded object-cover border" />
+																</div>
+																<span v-else class="text-gray-400">—</span>
+															</td>
+														</tr>
 												</tbody>
 											</table>
 										</div>
 									</td>
 								</tr>
-
 							</template>
 
 							<tr v-if="loading && items.length === 0">
-								<td :colspan="colCount" class="py-10 text-center text-gray-400">
-									Loading...
-								</td>
+								<td :colspan="colCount" class="py-10 text-center text-gray-400">Loading...</td>
 							</tr>
-
 							<tr v-if="!loading && items.length === 0">
 								<td :colspan="colCount" class="py-10 text-center text-gray-500">
-									No items found.
+									No {{ status === 'all' ? '' : status + ' ' }}items found.
 								</td>
 							</tr>
 						</tbody>
 					</table>
 				</div>
 
-				<!-- Bottom Pagination -->
 				<div class="border-t">
-					<pagination
-						:page="page"
-						:per-page="perPage"
-						:last-page="lastPage"
-						:total="total"
-						@update:page="page = $event"
-						@update:perPage="perPage = $event"
-					/>
+					<pagination :page="page" :per-page="perPage" :last-page="lastPage" :total="total"
+						@update:page="page = $event" @update:perPage="perPage = $event" />
 				</div>
-
 			</div>
 		</section>
 
-		<!-- HOVER PHOTO PREVIEW (on <body> so it sits above the navbar) -->
 		<Teleport to="body">
-			<div v-if="hoverImages.length"
-				:style="previewStyle"
+			<div v-if="declining" class="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 p-4"
+				@keydown.esc="!busy && (declining = null)">
+				<div class="w-full max-w-md bg-white rounded-xl shadow-2xl p-5" role="dialog" aria-modal="true">
+					<h3 class="text-lg font-semibold text-gray-800 mb-3">{{ declining.title }}</h3>
+
+					<div class="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2 mb-4">
+						Declined records are <strong>permanently deleted after 1 week</strong> and cannot be restored.
+						The requester can submit a new request.
+					</div>
+
+					<label class="form-label">Reason for Decline <span class="text-red-500">*</span></label>
+					<textarea ref="reasonBox" v-model="declineReason" rows="4" maxlength="500"
+						class="block w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 bg-white focus:outline-none focus:ring-2 focus:ring-red-300"
+						placeholder="Enter the reason..."></textarea>
+					<p class="text-xs text-gray-400 text-right">{{ declineReason.length }}/500</p>
+
+					<div class="flex justify-end gap-2 mt-4">
+						<button @click="declining = null" :disabled="!!busy"
+							class="px-4 py-2 text-sm border rounded-lg hover:bg-gray-100 disabled:opacity-50">
+							Cancel
+						</button>
+						<button @click="submitDecline" :disabled="!declineReason.trim() || !!busy"
+							class="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed">
+							{{ busy ? 'Please wait...' : 'Decline' }}
+						</button>
+					</div>
+				</div>
+			</div>
+		</Teleport>
+
+		<Teleport to="body">
+			<div v-if="hoverImages.length" :style="previewStyle"
 				class="fixed pointer-events-none bg-white rounded-xl shadow-2xl border border-gray-200 p-2 flex gap-2">
 				<img v-for="(url, i) in hoverImages" :key="i" :src="url"
 					:style="{ width: IMG_SIZE + 'px', height: IMG_SIZE + 'px' }"

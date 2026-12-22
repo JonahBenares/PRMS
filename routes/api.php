@@ -104,11 +104,19 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
     Route::get('/subcategories', [ItemController::class, 'subcategories']);
     Route::get('/items/last_series', [ItemController::class, 'getNextItemAndVariantCodes']);
     Route::get('/items/check_description', [ItemController::class, 'checkDescription']);
-    Route::post('/items/{id}/update-variants', [ItemController::class, 'updateVariants']);
-    Route::post('/items/{id}/approve', [ItemController::class, 'approve']);
-    Route::post('/items/{id}/variants/{variantId}/approve', [ItemController::class, 'approveVariant']);
+
     Route::get('/items', [ItemController::class, 'index']);
     Route::post('/items', [ItemController::class, 'store']);
+    Route::get('/items/{id}', [ItemController::class, 'show']);
+
+    Route::post('/items/{id}/update-item', [ItemController::class, 'updateItem']); // NEW
+    Route::post('/items/{id}/variants', [ItemController::class, 'addVariants']);
+    Route::post('/items/{id}/update-variants', [ItemController::class, 'updateVariants']);
+
+    Route::post('/items/{id}/approve', [ItemController::class, 'approve']);
+    Route::post('/items/{id}/decline', [ItemController::class, 'decline']);
+    Route::post('/items/{id}/variants/{variantId}/approve', [ItemController::class, 'approveVariant']);
+    Route::post('/items/{id}/variants/{variantId}/decline', [ItemController::class, 'declineVariant']);
 
     // Keep specific routes before dynamic item routes
     Route::get('/items-search', [PRController::class, 'searchItems']);

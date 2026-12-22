@@ -12,9 +12,11 @@ class ItemVariants extends Model
     protected $fillable = [
         'item_id',
         'variant_item_code',
-        'type',
-        'model',
         'part_no',
+        'part_no_semt',
+        'part_no_nkk',
+        'part_no_niigata',
+        'type',
         'model',
         'size',
         'color',
@@ -28,6 +30,7 @@ class ItemVariants extends Model
         'is_approved',
         'approved_by',
         'approved_date',
+        'remarks',
     ];
 
     public function items(){
