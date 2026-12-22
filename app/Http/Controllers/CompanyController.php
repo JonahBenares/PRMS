@@ -11,28 +11,43 @@ use Illuminate\Validation\Rule;
 
 class CompanyController extends Controller
 {
-    // Get all Company
+    private const SORTABLE = ['company_name', 'company_code'];
+
+    // Server-side pagination + search + sorting (all roles can view)
     public function index(Request $request)
     {
-        $search  = $request->query('search');
-        $perPage = (int) $request->query('per_page', 10);
+        $search  = trim((string) $request->query('search', ''));
+        $perPage = min(max((int) $request->query('per_page', 10), 1), 100);
+        $sortBy  = (string) $request->query('sort_by', '');
+        $sortDir = $request->query('sort_dir') === 'desc' ? 'desc' : 'asc';
 
         $query = Company::with('companylocation');
 
-        if ($search) {
-            $query->where(function ($q) use ($search) {
-                $q->where('company_name', 'like', "%{$search}%")
-                  ->orWhere('company_code', 'like', "%{$search}%")
-                  ->orWhereHas('companylocation', function ($lq) use ($search) {
-                      $lq->where('location', 'like', "%{$search}%")
-                         ->orWhere('location_code', 'like', "%{$search}%");
-                  });
+        if ($search !== '') {
+            $like = '%' . addcslashes($search, '%_\\') . '%';
+
+            $query->where(function ($q) use ($like) {
+                $q->where('company_name', 'like', $like)
+                    ->orWhere('company_code', 'like', $like)
+                    ->orWhereHas('companylocation', function ($lq) use ($like) {
+                        $lq->where(function ($w) use ($like) {
+                            $w->where('location', 'like', $like)
+                                ->orWhere('location_code', 'like', $like);
+                        });
+                    });
             });
         }
+
+        // only whitelisted columns can be sorted
+        if (in_array($sortBy, self::SORTABLE, true)) {
+            $query->orderBy($sortBy, $sortDir);
+        }
+        $query->orderByDesc('id');
 
         return $query->paginate($perPage);
     }
 
+    // Create Company (admin)
     public function store_company(Request $request)
     {
         $data = $request->validate([
@@ -48,6 +63,7 @@ class CompanyController extends Controller
         return Company::create($data);
     }
 
+    // Update Company (admin)
     public function update_company(Request $request, $id)
     {
         $company = Company::findOrFail($id);
@@ -99,6 +115,7 @@ class CompanyController extends Controller
         ]);
     }
 
+    // Create Location (admin)
     public function storeLocation(Request $request)
     {
         $data = $request->validate([
@@ -115,6 +132,7 @@ class CompanyController extends Controller
         return CompanyLocation::create($data);
     }
 
+    // Update Location (admin)
     public function updateLocation(Request $request, $id)
     {
         $location = CompanyLocation::findOrFail($id);

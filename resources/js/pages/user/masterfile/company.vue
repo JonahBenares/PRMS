@@ -1,16 +1,18 @@
 <script setup>
-import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import axios from 'axios'
 
-import { useTable } from '@/composables/useTable'
 import searchbox from '@/composables/searchbox.vue'
 import pagination from '@/composables/pagination.vue'
 import navigation from '@/components/layouts/navigation.vue'
 import modal from '@/components/modal.vue'
-import { Bars3Icon, PencilSquareIcon, PlusIcon, XMarkIcon, ChevronRightIcon } from '@heroicons/vue/24/solid'
+import { useRole } from '@/composables/useRole'
+import {
+    Bars3Icon, PencilSquareIcon, PlusIcon, XMarkIcon, ChevronRightIcon, ChevronDownIcon
+} from '@heroicons/vue/24/solid'
 
-const { items: companies, search, page, perPage, total, lastPage, loading, fetchData } = useTable('/api/companies')
-onMounted(fetchData)
+// admin: add and edit. power user and user: view only.
+const { isAdmin } = useRole()
 
 const DEFAULT_LOGO = '/storage/logos/default-logo.jpg'
 const INPUT = 'w-full border rounded-lg px-3 py-2 text-sm disabled:bg-gray-100'
@@ -21,6 +23,85 @@ const FIELDS = [
     { key: 'telephone', label: 'Telephone', span: 'col-span-1' },
     { key: 'telefax', label: 'Telefax', span: 'col-span-1' }
 ]
+const COLUMNS = [
+    { key: 'company_name', label: 'Company' },
+    { key: 'company_code', label: 'Code' }
+]
+
+// ---------- TABLE ----------
+const companies = ref([])
+const search = ref('')
+const page = ref(1)
+const perPage = ref(10)
+const total = ref(0)
+const lastPage = ref(0)
+const loading = ref(false)
+const sortBy = ref('')
+const sortDir = ref('asc')
+
+const toggleSort = (key) => {
+    if (sortBy.value === key) {
+        sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc'
+    } else {
+        sortBy.value = key
+        sortDir.value = 'asc'
+    }
+}
+
+let controller = null
+let searchTimer = null
+
+const fetchData = async () => {
+    controller?.abort()
+    const current = (controller = new AbortController())
+    loading.value = true
+
+    try {
+        const { data } = await axios.get('/api/companies', {
+            params: {
+                page: page.value,
+                per_page: perPage.value,
+                search: search.value.trim(),
+                sort_by: sortBy.value,
+                sort_dir: sortDir.value
+            },
+            signal: current.signal
+        })
+
+        companies.value = data.data
+        total.value = data.total
+        lastPage.value = data.last_page
+
+        if (page.value > data.last_page) page.value = data.last_page
+    } catch (err) {
+        if (axios.isCancel(err)) return
+        console.error(err)
+        companies.value = []
+        total.value = 0
+        lastPage.value = 0
+    } finally {
+        if (controller === current) loading.value = false
+    }
+}
+
+// go back to page 1; the page watcher fetches if the page changed
+const reload = () => {
+    if (page.value !== 1) page.value = 1
+    else fetchData()
+}
+
+watch(search, () => {
+    clearTimeout(searchTimer)
+    searchTimer = setTimeout(reload, 350)
+})
+watch([perPage, sortBy, sortDir], reload)
+watch(page, fetchData)
+
+onMounted(fetchData)
+onUnmounted(() => {
+    clearTimeout(searchTimer)
+    controller?.abort()
+})
 
 // ---------- STATE ----------
 const showModal = ref(false)
@@ -44,6 +125,11 @@ const newLocationRow = () => ({
 const locationRows = ref([newLocationRow()]) // add (multiple)
 const modalLocation = reactive({ id: null, ...newLocationRow() }) // edit (single)
 
+// close the modal if admin access is removed while it is open
+watch(isAdmin, (admin) => {
+    if (!admin) showModal.value = false
+})
+
 // ---------- VALIDATION ----------
 const isDefault = (loc) => !!Number(loc.is_default)
 const normalize = (s) => (s || '').trim().toLowerCase()
@@ -51,24 +137,20 @@ const normalize = (s) => (s || '').trim().toLowerCase()
 const companyExists = (field, value, excludeId) =>
     companies.value.some(c => c.id !== excludeId && normalize(c[field]) === normalize(value))
 
-const locationExists = (name, companyId, excludeId = null) =>
+const locationValueExists = (field, value, companyId, excludeId = null) =>
     (companies.value.find(c => c.id === companyId)?.companylocation || [])
-        .some(l => l.id !== excludeId && normalize(l.location) === normalize(name))
-
-const codeExists = (code, companyId, excludeId = null) =>
-    (companies.value.find(c => c.id === companyId)?.companylocation || [])
-        .some(l => l.id !== excludeId && normalize(l.location_code) === normalize(code))
+        .some(l => l.id !== excludeId && normalize(l[field]) === normalize(value))
 
 const validateLocationRows = () => {
     const names = locationRows.value.map(r => normalize(r.location))
-
     const codes = locationRows.value.map(r => normalize(r.location_code))
 
     locationRows.value.forEach((row, i) => {
         row.errors.location_code = ''
         if (codes[i] && codes.filter(c => c === codes[i]).length > 1) {
             row.errors.location_code = 'Duplicate location code entered.'
-        } else if (codes[i] && parentCompany.value && codeExists(codes[i], parentCompany.value.id)) {
+        } else if (codes[i] && parentCompany.value &&
+            locationValueExists('location_code', codes[i], parentCompany.value.id)) {
             row.errors.location_code = 'This location code already exists.'
         }
 
@@ -77,7 +159,7 @@ const validateLocationRows = () => {
 
         if (names.filter(n => n === names[i]).length > 1) {
             row.errors.location = 'Duplicate location name entered.'
-        } else if (parentCompany.value && locationExists(names[i], parentCompany.value.id)) {
+        } else if (parentCompany.value && locationValueExists('location', names[i], parentCompany.value.id)) {
             row.errors.location = 'This location name already exists.'
         }
     })
@@ -105,13 +187,13 @@ watch(() => modalCompany.company_code, () => checkCompany('company_code', 'code'
 
 watch(() => modalLocation.location, (val) => {
     modalLocation.errors.location =
-        val.trim() && locationExists(val, parentCompany.value?.id, modalLocation.id)
+        val.trim() && locationValueExists('location', val, parentCompany.value?.id, modalLocation.id)
             ? 'This location name already exists.' : ''
 })
 
 watch(() => modalLocation.location_code, (val) => {
     modalLocation.errors.location_code =
-        val.trim() && codeExists(val, parentCompany.value?.id, modalLocation.id)
+        val.trim() && locationValueExists('location_code', val, parentCompany.value?.id, modalLocation.id)
             ? 'This location code already exists.' : ''
 })
 
@@ -134,7 +216,7 @@ const currentState = () => JSON.stringify(isSub.value
 const hasChanges = computed(() => !isEdit.value || currentState() !== originalState.value)
 
 const canSave = computed(() => {
-    if (isSaving.value || !hasChanges.value) return false
+    if (!isAdmin.value || isSaving.value || !hasChanges.value) return false
 
     if (!isSub.value) {
         const ok = modalCompany.company_name.trim() && modalCompany.company_code.trim() &&
@@ -162,6 +244,7 @@ const resetState = (edit, sub, parent) => {
 }
 
 const openAddModal = (parent = null) => {
+    if (!isAdmin.value) return
     resetState(false, !!parent, parent)
 
     if (!parent) {
@@ -172,6 +255,7 @@ const openAddModal = (parent = null) => {
 }
 
 const openEditModal = (item, sub = false, parent = null) => {
+    if (!isAdmin.value) return
     resetState(true, sub, parent)
 
     if (sub) {
@@ -344,7 +428,7 @@ const onLogoError = (e) => {
                     <h2 class="text-2xl font-bold text-gray-600">Companies</h2>
                     <div class="flex flex-col sm:flex-row sm:items-center gap-3 w-full sm:w-auto">
                         <div class="w-full sm:w-96"><searchbox v-model="search" /></div>
-                        <button @click="openAddModal()"
+                        <button v-if="isAdmin" @click="openAddModal()"
                             class="inline-flex items-center justify-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg shadow hover:bg-blue-700">
                             <PlusIcon class="w-4 h-4" /> Add Company
                         </button>
@@ -363,14 +447,22 @@ const onLogoError = (e) => {
                     </button>
                 </div>
 
-                <div class="overflow-x-auto">
+                <div :class="['overflow-x-auto transition-opacity', loading && companies.length ? 'opacity-60' : '']">
                     <table class="min-w-full text-sm text-left">
                         <thead class="bg-gray-100">
                             <tr class="text-gray-600 uppercase text-xs tracking-wide">
-                                <th class="px-6 py-3">Company</th>
-                                <th class="px-6 py-3">Code</th>
+                                <th v-for="col in COLUMNS" :key="col.key" class="px-6 py-3"
+                                    :aria-sort="sortBy === col.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'">
+                                    <button type="button" @click="toggleSort(col.key)"
+                                        class="inline-flex items-center gap-1 uppercase font-bold hover:text-blue-600">
+                                        {{ col.label }}
+                                        <ChevronDownIcon :class="['w-3 h-3 transition',
+                                            sortBy === col.key ? 'text-blue-600' : 'opacity-30',
+                                            sortBy === col.key && sortDir === 'asc' ? 'rotate-180' : '']" />
+                                    </button>
+                                </th>
                                 <th class="px-6 py-3">Logo</th>
-                                <th class="px-6 py-3 w-1"><Bars3Icon class="size-4 mx-auto" /></th>
+                                <th v-if="isAdmin" class="px-6 py-3 w-1"><Bars3Icon class="size-4 mx-auto" /></th>
                             </tr>
                         </thead>
                         <tbody class="divide-y">
@@ -395,7 +487,7 @@ const onLogoError = (e) => {
                                         <img :src="company.company_logo ? `/storage/logos/${company.company_logo}` : DEFAULT_LOGO"
                                             @error="onLogoError" class="h-10 w-10 object-cover rounded" alt="Company logo" />
                                     </td>
-                                    <td class="px-6 py-2">
+                                    <td v-if="isAdmin" class="px-6 py-2">
                                         <div class="flex justify-end gap-1">
                                             <button @click.stop="openEditModal(company)" title="Edit"
                                                 class="p-2 rounded-md text-blue-600 hover:bg-blue-50">
@@ -424,7 +516,7 @@ const onLogoError = (e) => {
                                                 </div>
                                             </div>
                                         </td>
-                                        <td class="px-6 py-2 text-right">
+                                        <td v-if="isAdmin" class="px-6 py-2 text-right">
                                             <button @click="openEditModal(loc, true, company)" title="Edit location"
                                                 class="p-2 rounded-md text-blue-500 hover:bg-blue-50">
                                                 <PencilSquareIcon class="w-4 h-4" />
@@ -434,8 +526,11 @@ const onLogoError = (e) => {
                                 </template>
                             </template>
 
-                            <tr v-if="!loading && companies.length === 0">
-                                <td colspan="4" class="py-10 text-center text-gray-500">No companies found.</td>
+                            <tr v-if="loading && !companies.length">
+                                <td :colspan="isAdmin ? 4 : 3" class="py-10 text-center text-gray-400">Loading...</td>
+                            </tr>
+                            <tr v-if="!loading && !companies.length">
+                                <td :colspan="isAdmin ? 4 : 3" class="py-10 text-center text-gray-500">No companies found.</td>
                             </tr>
                         </tbody>
                     </table>
