@@ -11,7 +11,9 @@ const router = useRouter();
 const editId = useRoute().query.edit || null; // /create_pr?edit=ID opens an existing PR
 const prStatus = ref('');
 const hydrating = ref(false);
-const savedSignatories = ref([]);
+const savedSignatories = ref(null); // filled only when editing
+const cancelledReason = ref(""), askCancel = ref(false), cancelReason = ref(""), cancelling = ref(false);
+const isCancelled = computed(() => prStatus.value === 'Cancelled');
 const authHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem('token')}` });
 
 // ===== HEAD =====
@@ -26,6 +28,11 @@ const locations = computed(() => companies.value.find(c => c.id === selectedComp
 const departmentCode = computed(() => departments.value.find(d => d.id === selectedDepartmentId.value)?.department_code ?? "");
 const headComplete = computed(() => [selectedCompanyId, selectedLocationId, selectedDepartmentId, selectedRequestorId,
 	selectedUrgencyId, selectedPurposeId, selectedEnduseId].every(r => r.value));
+const departmentOptions = computed(() => departments.value.filter(d =>
+	d.company_id === selectedCompanyId.value && d.company_location_id === selectedLocationId.value));
+const checkDepartment = () => {
+	if (!departmentOptions.value.some(d => d.id === selectedDepartmentId.value)) selectedDepartmentId.value = "";
+};
 
 const fetchList = async (url, target) => {
 	try { target.value = (await axios.get(url)).data.data; } catch (err) { console.error(err); }
@@ -35,6 +42,7 @@ watch(selectedCompanyId, () => {
 	if (hydrating.value) return;
 	selectedLocationId.value = locations.value.length === 1 ? locations.value[0].id : "";
 });
+watch(selectedLocationId, () => { if (!hydrating.value) checkDepartment(); });
 
 watch([selectedCompanyId, selectedLocationId, selectedDepartmentId], async ([company, location, department]) => {
 	prNumber.value = "";
@@ -57,7 +65,7 @@ const preparedByRow = (source = {}) => ({
 	order_no: 1,
 	signatory_name: source.signatory_name ?? 'Prepared by',
 	options: currentUser.value ? [currentUser.value] : [],
-	employee_id: currentUser.value?.id ?? "",
+	employee_ids: currentUser.value ? [currentUser.value.id] : [],
 });
 
 const fetchCurrentUser = async () => {
@@ -80,24 +88,23 @@ watch([selectedCompanyId, selectedLocationId], async ([company, location]) => {
 
 		currentUser.value = res.data.current_user ?? currentUser.value;
 		const list = res.data.data;
-		const others = list.filter(s => !isPreparedBy(s)).map((s, i) => ({
-			order_no: i + 2,
-			signatory_name: s.signatory_name,
-			options: s.employees ?? [],
-			employee_id: s.default_employee_id ?? "",
-		}));
-		signatories.value = [preparedByRow(list.find(isPreparedBy)), ...others];
-
-		// editing: put back the employees chosen when the PR was saved
-		savedSignatories.value.forEach(saved => {
-			const row = signatories.value.find((r, i) => i > 0 && r.signatory_name === saved.signatory_name);
-			if (!row || !saved.employee_id) return;
-			if (!row.options.some(e => e.id === saved.employee_id)) {
-				row.options.push({ id: saved.employee_id, employee_name: saved.employee_name, position: saved.employee_position });
+		const saved = savedSignatories.value;
+		const others = list.filter(s => !isPreparedBy(s)).map((s, i) => {
+			const options = [...(s.employees ?? [])];
+			let ids = [...(s.default_employee_ids ?? [])];
+			if (saved) {
+				const mine = saved.filter(x => x.signatory_name === s.signatory_name && x.employee_id);
+				mine.forEach(x => {
+					if (!options.some(e => e.id === x.employee_id)) {
+						options.push({ id: x.employee_id, employee_name: x.employee_name, position: x.employee_position });
+					}
+				});
+				ids = mine.map(x => x.employee_id);
 			}
-			row.employee_id = saved.employee_id;
+			return { order_no: i + 2, signatory_name: s.signatory_name, options, employee_ids: ids };
 		});
-		savedSignatories.value = [];
+		signatories.value = [preparedByRow(list.find(isPreparedBy)), ...others];
+		savedSignatories.value = null;
 	} catch (err) { console.error(err); }
 });
 
@@ -106,15 +113,24 @@ const signatoriesPerRow = computed(() => {
 	return total <= 3 ? total : Math.ceil(total / 2);
 });
 const openSig = ref(null), sigSearch = ref("");
-const employee = (sig) => sig.options.find(e => e.id === sig.employee_id);
+const selected = (sig) => sig.employee_ids.map(id => sig.options.find(e => e.id === id)).filter(Boolean);
 const searchEmployees = (sig) => {
 	const q = sigSearch.value.trim().toLowerCase();
 	return sig.options.filter(e => (e.employee_name ?? "").toLowerCase().includes(q));
 };
-const pickEmployee = (sig, emp, event) => {
-	sig.employee_id = emp.id;
-	event.target.closest('.relative').querySelector('input').blur();
+const toggleSig = (index) => {
+	openSig.value = openSig.value === index ? null : index;
+	sigSearch.value = "";
 };
+const toggleEmployee = (sig, id) => {
+	sig.employee_ids = sig.employee_ids.includes(id)
+		? sig.employee_ids.filter(x => x !== id)
+		: [...sig.employee_ids, id];
+};
+const onSigFocusOut = (e) => {
+	if (!e.currentTarget.contains(e.relatedTarget)) openSig.value = null;
+};
+const vFocus = { mounted: (el) => el.focus() };
 
 // ===== ITEMS =====
 const emptyVariant = () => ({
@@ -136,7 +152,8 @@ const removeRow = (index) => {
 	else rows.value.splice(index, 1);
 };
 const changeItem = (index) => {
-	Object.assign(rows.value[index], emptyVariant(), { searchQuery: "", uom: "" });
+	const row = rows.value[index];
+	Object.assign(row, newRow(), { id: row.id });
 	search.results = [];
 	focusSearch(index);
 };
@@ -225,12 +242,14 @@ const closeSearch = () => {
 const moveActive = (step) => {
 	if (search.results.length) search.active = Math.max(0, Math.min(search.active + step, search.results.length - 1));
 };
+const partNumbers = (v) => [v.part_no, v.part_no_semt, v.part_no_nkk, v.part_no_niigata]
+	.map(x => String(x ?? '').trim()).filter(Boolean).join('/');
 const selectVariant = (index, v) => {
 	if (!v || isUsed(v.variant_id, index)) return;
 	setExpanded(false);
 	Object.assign(rows.value[index], emptyVariant(), {
 		variantId: v.variant_id, searchQuery: "",
-		itemName: v.item_description ?? "", pn: v.part_no ?? "",
+		itemName: v.item_description ?? "", pn: partNumbers(v),
 		type: v.type ?? "", model: v.model ?? "", size: v.size ?? "", color: v.color ?? "",
 		material: v.material ?? "", rating: v.rating ?? "", otherSpecs: v.other_specs ?? "",
 		images: [0, 1, 2].map(i => ({ url: v.photos?.[i] ?? null, original: v.photos?.[i] ?? null, file: null, removed: false })),
@@ -244,7 +263,7 @@ const onTableScroll = () => {
 	uomDrop.el?.blur();
 };
 
-const resultDetails = (v) => [v.type, v.model, v.size, v.color, v.material, v.part_no && `PN: ${v.part_no}`].filter(Boolean).join(', ');
+const resultDetails = (v) => [v.type, v.model, v.size, v.color, v.material, partNumbers(v) && `PN: ${partNumbers(v)}`].filter(Boolean).join(', ');
 const specLines = (row) => [
 	['Type', row.type], ['Model', row.model], ['Size', row.size], ['Color', row.color],
 	['Material', row.material], ['Rating', row.rating], ['Other Specs', row.otherSpecs],
@@ -276,19 +295,29 @@ const onKey = (e) => {
 		if (e.key === 'Escape') viewer.photos = [];
 		if (e.key === 'ArrowLeft') stepPhoto(-1);
 		if (e.key === 'ArrowRight') stepPhoto(1);
-	} else if (e.key === 'Escape') askUpdate.value = false;
+	} else if (e.key === 'Escape') {
+		askUpdate.value = false;
+		askCancel.value = false;
+	}
 };
 onMounted(() => window.addEventListener('keydown', onKey));
 onUnmounted(() => window.removeEventListener('keydown', onKey));
 
-// ===== LOAD AN EXISTING PR (draft or saved) =====
+// ===== LOAD AN EXISTING PR =====
 const loadPR = async () => {
 	hydrating.value = true;
 	try {
 		const res = await axios.get(`/api/pr/${editId}`, { headers: authHeaders() });
 		const pr = res.data.data;
 
+		// someone else's draft is view only
+		if (pr.status === 'Draft' && pr.user_id != currentUser.value?.id) {
+			router.replace(`/print_pr/${pr.id}`);
+			return;
+		}
+
 		prStatus.value = pr.status;
+		cancelledReason.value = pr.cancelled_reason ?? "";
 		selectedCompanyId.value = pr.company_id || "";
 		selectedLocationId.value = pr.company_location_id || "";
 		selectedDepartmentId.value = pr.department_id || "";
@@ -313,6 +342,7 @@ const loadPR = async () => {
 		if (rowsFromPR.length) rows.value = rowsFromPR;
 
 		await nextTick(); // let the watchers run while hydrating is still true
+		checkDepartment();
 	} catch (err) {
 		console.error(err);
 		alert('Failed to load the PR');
@@ -321,16 +351,14 @@ const loadPR = async () => {
 	}
 };
 
-// ===== SAVE (status is only "Saved" or "Draft") =====
+// ===== SAVE / CANCEL =====
 const filledRows = computed(() => rows.value.filter(r => r.variantId));
 const changedRows = computed(() => filledRows.value.filter(changed));
 const qtyOk = (row) => Number(row.qty) > 0;
-const canProceed = computed(() => headComplete.value && filledRows.value.length > 0
+const canProceed = computed(() => !isCancelled.value && headComplete.value && filledRows.value.length > 0
 	&& filledRows.value.every(r => qtyOk(r) && String(r.uom ?? "").trim()));
-// a draft only needs what the PR number is built from; every picked item still needs a quantity
-const canDraft = computed(() =>
-	!!(selectedCompanyId.value && selectedLocationId.value && selectedDepartmentId.value) && filledRows.value.every(qtyOk)
-);
+const canDraft = computed(() => !isCancelled.value
+	&& !!(selectedCompanyId.value && selectedLocationId.value && selectedDepartmentId.value) && filledRows.value.every(qtyOk));
 const askUpdate = ref(false);
 const saving = ref(''); // '' | 'Saved' | 'Draft'
 
@@ -373,11 +401,11 @@ const saveAndProceed = async (updateItem, status = 'Saved') => {
 		});
 	});
 
-	signatories.value.forEach((s, i) => {
-		add(`signatories[${i}][order_no]`, s.order_no);
-		add(`signatories[${i}][signatory_name]`, s.signatory_name);
-		add(`signatories[${i}][employee_id]`, s.employee_id);
-	});
+	// one row per employee; empty signatories are kept only on drafts
+	signatories.value
+		.flatMap(s => (s.employee_ids.length ? s.employee_ids : status === 'Draft' ? [''] : [])
+			.map(id => ({ order_no: s.order_no, signatory_name: s.signatory_name, employee_id: id })))
+		.forEach((s, i) => Object.entries(s).forEach(([k, v]) => add(`signatories[${i}][${k}]`, v)));
 
 	try {
 		const res = await axios.post('/api/pr/save', form, { headers: authHeaders() });
@@ -390,9 +418,22 @@ const saveAndProceed = async (updateItem, status = 'Saved') => {
 	}
 };
 
+const cancelPR = async () => {
+	if (!cancelReason.value.trim() || cancelling.value) return;
+	cancelling.value = true;
+	try {
+		await axios.post(`/api/pr/${editId}/cancel`, { reason: cancelReason.value.trim() }, { headers: authHeaders() });
+		router.push('/pr_list');
+	} catch (err) {
+		alert(err.response?.data?.message || 'Failed to cancel PR');
+	} finally {
+		cancelling.value = false;
+	}
+};
+
 onMounted(async () => {
 	datePrepared.value = new Date().toLocaleDateString('en-CA');
-	fetchCurrentUser();
+	await fetchCurrentUser();
 	await Promise.all(Object.entries({ companies, departments, employees: requestors, urgencies, purposes, enduses, uoms })
 		.map(([name, target]) => fetchList(`/api/pr-${name}`, target)));
 	if (editId) await loadPR();
@@ -405,14 +446,15 @@ onMounted(async () => {
 			<div class="flex justify-start mb-2">
 				<span class="w-2 bg-blue-700 mr-3 rounded"></span>
 				<h2 class="text-xl font-bold">PR FORM</h2>
-				<span v-if="editId" class="ml-3 self-center rounded px-2 py-0.5 text-xs font-medium" :class="prStatus === 'Draft' ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800'">Editing {{ prStatus }}</span>
+				<span v-if="editId" class="ml-3 self-center rounded px-2 py-0.5 text-xs font-medium" :class="isCancelled ? 'bg-red-100 text-red-800' : prStatus === 'Draft' ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800'">{{ isCancelled ? 'Cancelled' : `Editing ${prStatus}` }}</span>
+				<span v-if="isCancelled" class="ml-2 self-center text-xs text-red-600">Reason: {{ cancelledReason }}</span>
 			</div>
 
 			<div class="pr-head grid grid-cols-[7rem_1fr_7rem_1fr] items-center gap-x-3 gap-y-1 text-sm">
 				<span class="text-gray-500">Company</span>
 				<div><searchselect v-model="selectedCompanyId" :options="companies" label-key="company_name" placeholder="Select Company" /></div>
 				<span class="text-gray-500">Department</span>
-				<div><searchselect v-model="selectedDepartmentId" :options="departments" label-key="department_name" placeholder="Select Department" /></div>
+				<div><searchselect v-model="selectedDepartmentId" :options="departmentOptions" label-key="department_name" placeholder="Select Department" :disabled="!selectedLocationId" /></div>
 				<span class="text-gray-500">Location</span>
 				<div><searchselect v-model="selectedLocationId" :options="locations" label-key="location" placeholder="Select Location" :disabled="!selectedCompanyId" /></div>
 				<span class="text-gray-500">Department Code</span>
@@ -473,7 +515,7 @@ onMounted(async () => {
 									:class="{ 'bg-red-50': row.variantId && !String(row.uom ?? '').trim() }"
 								/>
 							</td>
-							<td class="!border-x !border-b p-1 text-center break-words">{{ row.pn }}</td>
+							<td class="!border-x !border-b p-1 text-center break-all">{{ row.pn }}</td>
 							<td class="!border-x !border-b p-1">
 								<input
 									v-if="!row.variantId"
@@ -549,44 +591,64 @@ onMounted(async () => {
 							</td>
 						</tr>
 						<tr>
-							<td class="p-0" colspan="8"><textarea v-model="notes" class="w-full p-2 outline-none" rows="2" placeholder="Add Notes Here .. "></textarea></td>
+							<td class="p-0" colspan="8">
+								<label class="block px-2 pt-2 font-semibold">Notes</label>
+								<textarea v-model="notes" class="w-full p-2 outline-none" rows="2" placeholder="Add Notes Here .."></textarea>
+							</td>
 						</tr>
 					</tbody>
 				</table>
 			</div>
 
-			<div v-if="signatories.length" class="flex flex-wrap justify-center gap-y-6 pt-6">
+			<div v-if="signatories.length" class="flex flex-wrap justify-center items-start gap-y-6 pt-6">
 				<div v-for="(sig, sigIndex) in signatories" :key="sigIndex" class="px-2 text-center" :style="{ width: `${100 / signatoriesPerRow}%` }">
 					<div class="max-w-xs mx-auto text-left text-sm font-medium text-gray-700 mb-2">{{ sig.signatory_name }}:</div>
-					<div class="max-w-xs mx-auto">
-						<div class="h-9 flex items-end border-b border-gray-500 text-sm">
-							<div v-if="sigIndex === 0" class="w-full px-2 py-1">{{ currentUser?.employee_name || 'Loading...' }}</div>
-							<div v-else class="relative w-full">
-								<input
-									type="text"
-									:value="openSig === sigIndex ? sigSearch : employee(sig)?.employee_name ?? ''"
-									:placeholder="employee(sig)?.employee_name || 'Select Employee'"
-									@focus="openSig = sigIndex; sigSearch = ''" @input="sigSearch = $event.target.value" @blur="openSig = null"
-									class="w-full bg-transparent border-none outline-none focus:ring-0 focus:!shadow-none px-2 py-1 text-center"
-								/>
-								<ul v-if="openSig === sigIndex" class="absolute left-0 right-0 top-full z-50 max-h-40 overflow-y-auto bg-white border rounded shadow-lg">
-									<li v-for="emp in searchEmployees(sig)" :key="emp.id" @mousedown.prevent="pickEmployee(sig, emp, $event)" class="px-2 py-1 cursor-pointer hover:bg-gray-100">{{ emp.employee_name }}</li>
+					<div class="max-w-xs mx-auto text-sm">
+						<div v-if="sigIndex === 0">
+							<div class="border-b border-gray-500 py-1">{{ currentUser?.employee_name || 'Loading...' }}</div>
+							<div class="text-xs text-gray-500">{{ currentUser?.position || 'Position' }}</div>
+						</div>
+						<!-- one dropdown: selected names show in the field, tick to add or remove -->
+						<div v-else class="relative" @focusout="onSigFocusOut" @keydown.esc="openSig = null">
+							<button
+								type="button" @mousedown.prevent @click="toggleSig(sigIndex)" :aria-expanded="openSig === sigIndex"
+								class="w-full flex items-center gap-1 border-b border-gray-500 py-1 px-1"
+							>
+								<span class="flex-1 text-center break-words" :class="{ 'text-gray-400': !selected(sig).length }">
+									{{ selected(sig).map(e => e.employee_name).join('/') || 'Select Employee' }}
+								</span>
+								<span class="text-gray-500">▾</span>
+							</button>
+							<div class="text-xs text-gray-500 break-words">{{ selected(sig).map(e => e.position).filter(Boolean).join('/') }}</div>
+
+							<div v-if="openSig === sigIndex" class="absolute left-0 right-0 top-full z-50 bg-white border rounded shadow-lg text-left">
+								<input v-model="sigSearch" v-focus type="text" placeholder="Search employee..." class="w-full border-b px-2 py-1 outline-none" />
+								<ul class="max-h-40 overflow-y-auto">
+									<li v-for="emp in searchEmployees(sig)" :key="emp.id" @mousedown.prevent="toggleEmployee(sig, emp.id)" class="flex items-center gap-2 px-2 py-1 cursor-pointer hover:bg-gray-100">
+										<input type="checkbox" :checked="sig.employee_ids.includes(emp.id)" tabindex="-1" class="pointer-events-none" />
+										{{ emp.employee_name }}
+									</li>
 									<li v-if="!searchEmployees(sig).length" class="px-2 py-1 text-gray-400 italic">No results found</li>
 								</ul>
 							</div>
 						</div>
-						<div class="px-2 text-xs text-gray-500">{{ employee(sig)?.position || 'Position' }}</div>
 					</div>
 				</div>
 			</div>
 
 			<div class="mt-2 flex justify-end gap-2">
 				<button
-					v-if="prStatus !== 'Saved'"
+					v-if="editId && ['Draft', 'Saved'].includes(prStatus)"
+					type="button" @click="askCancel = true" :disabled="!!saving"
+					class="mr-auto rounded-lg px-4 py-2 text-sm font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
+				>Cancel PR</button>
+				<button
+					v-if="!['Saved', 'Cancelled'].includes(prStatus)"
 					type="button" @click="saveDraft" :disabled="!canDraft || !!saving"
 					class="rounded-lg px-4 py-2 text-sm font-medium bg-yellow-400 text-gray-900 hover:bg-yellow-500 w-36 disabled:opacity-50 disabled:cursor-not-allowed"
 				>{{ saving === 'Draft' ? 'Saving...' : 'Save as Draft' }}</button>
 				<button
+					v-if="!isCancelled"
 					type="button" @click="proceed" :disabled="!canProceed || !!saving"
 					class="rounded-lg px-4 py-2 text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 w-36 disabled:opacity-50 disabled:cursor-not-allowed"
 				>{{ saving === 'Saved' ? 'Saving...' : (prStatus === 'Saved' ? 'Save changes' : 'Proceed') }}</button>
@@ -635,6 +697,17 @@ onMounted(async () => {
 					</li>
 				</ul>
 				<div v-else class="px-3 py-2 text-gray-400 italic">{{ search.status === 'loading' ? 'Searching...' : 'No results found' }}</div>
+			</div>
+
+			<div v-if="askCancel" class="fixed inset-0 z-[75] bg-black/50 flex items-center justify-center p-4" @click.self="askCancel = false">
+				<div role="dialog" aria-modal="true" class="bg-white rounded-xl shadow-2xl w-full max-w-md p-5 text-sm space-y-3">
+					<h3 class="font-bold text-base">Cancel this PR?</h3>
+					<textarea v-model="cancelReason" rows="3" maxlength="255" placeholder="Reason (required)" class="w-full border rounded p-2 outline-none focus:border-blue-500"></textarea>
+					<div class="flex justify-end gap-2">
+						<button type="button" @click="askCancel = false" class="px-4 py-2 border rounded-lg">Back</button>
+						<button type="button" @click="cancelPR" :disabled="!cancelReason.trim() || cancelling" class="px-4 py-2 rounded-lg bg-red-600 text-white disabled:opacity-50">{{ cancelling ? 'Cancelling...' : 'Cancel PR' }}</button>
+					</div>
+				</div>
 			</div>
 
 			<div v-if="askUpdate" class="fixed inset-0 z-[75] bg-black/50 flex items-center justify-center p-4" @click.self="askUpdate = false">

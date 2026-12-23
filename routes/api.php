@@ -184,6 +184,7 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\CheckTokenInactivity::cl
     Route::get('/pr-item-search',  [PRController::class, 'searchItemVariants']);
 
     Route::post('/pr/save', [PRController::class, 'savePR']);
+    Route::post('/pr/{prId}/cancel', [PRController::class, 'cancelPR']);
     Route::get('/pr/{id}/export', [PRController::class, 'exportPR']);
     Route::get('/pr/{id}', [PRController::class, 'get_pr']);
 });

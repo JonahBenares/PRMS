@@ -19,6 +19,9 @@ class PRItems extends Model
         'type',
         'model',
         'part_no',
+        'part_no_semt',
+        'part_no_nkk',
+        'part_no_niigata',
         'size',
         'color',
         'material',
@@ -30,6 +33,10 @@ class PRItems extends Model
         'img1',
         'img2',
         'img3',
+        'status',
+        'cancelled_by',
+        'cancelled_date',
+        'cancelled_reason',
     ];
 
     public function pr_head()

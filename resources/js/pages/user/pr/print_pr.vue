@@ -25,19 +25,20 @@ const headerLocations = computed(() => {
 	return defaults.length ? defaults : all.filter(l => l.id == pr.value.company_location_id);
 });
 
-// Variant details + additional description
+// Variant details + additional description (no "Other:" label)
 const details = (item) => [
-	['Type', item.type],
-	['Model', item.model],
-	['Size', item.size],
-	['Color', item.color],
-	['Material', item.material],
-	['Rating', item.rating],
-	['Other Specs', item.other_specs],
-	['Other', item.other_description],
-].filter(([, v]) => v && String(v).trim())
- .map(([l, v]) => `${l}: ${v}`)
- .join('; ');
+	...[
+		['Type', item.type],
+		['Model', item.model],
+		['Size', item.size],
+		['Color', item.color],
+		['Material', item.material],
+		['Rating', item.rating],
+		['Other Specs', item.other_specs],
+	].filter(([, v]) => v && String(v).trim())
+	 .map(([l, v]) => `${l}: ${v}`),
+	String(item.other_description ?? '').trim(),
+].filter(Boolean).join('; ');
 
 const photos = (item) =>
 	item.show_photo === 0 || item.show_photo === false
@@ -188,7 +189,22 @@ const printPR = () => {
 	setTimeout(printFrame, 600);
 };
 
-const signatories = computed(() => pr.value.pr_signatories ?? []);
+// One block per signatory label: names and positions joined with "/"
+const signatories = computed(() => {
+	const groups = new Map();
+	for (const s of pr.value.pr_signatories ?? []) {
+		const key = `${s.order_no}|${s.signatory_name}`;
+		if (!groups.has(key)) {
+			groups.set(key, { key, order_no: s.order_no, signatory_name: s.signatory_name, names: [], positions: [] });
+		}
+		const g = groups.get(key);
+		if (s.employee_name) g.names.push(s.employee_name);
+		if (s.employee_position) g.positions.push(s.employee_position);
+	}
+	return [...groups.values()]
+		.sort((a, b) => a.order_no - b.order_no)
+		.map(g => ({ ...g, employee_name: g.names.join('/'), employee_position: g.positions.join('/') }));
+});
 
 const perRow = computed(() => {
 	const n = signatories.value.length;
@@ -199,7 +215,12 @@ const perRow = computed(() => {
 <template>
 	<navigation>
 		<section class="py-8">
-			<div id="pr-print" class="w-full max-w-6xl mx-auto bg-white shadow-lg p-8">
+			<div id="pr-print" class="relative w-full max-w-6xl mx-auto bg-white shadow-lg p-8">
+				<!-- watermark: inside #pr-print so it is printed too -->
+				<div v-if="['Draft', 'Cancelled'].includes(pr.status)" class="pr-watermark" :class="pr.status === 'Draft' ? 'pr-watermark-draft' : 'pr-watermark-cancelled'">
+					{{ pr.status }}
+				</div>
+
 				<div class="pr-sheet text-sm">
 					<!-- Header -->
 					<div class="pr-header">
@@ -227,6 +248,7 @@ const perRow = computed(() => {
 								Purchase Request
 							</div>
 							<div v-if="pr.status === 'Draft'" class="text-xs font-bold text-yellow-700">DRAFT</div>
+							<div v-else-if="pr.status === 'Cancelled'" class="text-xs font-bold text-red-600">CANCELLED</div>
 						</div>
 					</div>
 
@@ -289,7 +311,7 @@ const perRow = computed(() => {
 								<td class="px-1 py-1 text-center">{{ index + 1 }}</td>
 								<td class="px-1 py-1 text-center">{{ item.qty }}</td>
 								<td class="px-1 py-1 text-center">{{ item.uom }}</td>
-								<td class="px-1 py-1 text-center">{{ item.part_no }}</td>
+								<td class="px-1 py-1 text-center break-all">{{ item.part_no }}</td>
 								<td class="px-2 py-1">
 									<p class="break-words">
 										<strong class="font-extrabold">{{ item.item_description }}</strong><template v-if="details(item)">; {{ details(item) }}</template>
@@ -299,7 +321,7 @@ const perRow = computed(() => {
 									</div>
 								</td>
 								<td class="px-1 py-1 text-center">{{ item.wh_stocks }}</td>
-								<td class="px-1 py-1 text-center">{{ item.date_needed }}</td>
+								<td class="px-1 py-1 text-center">{{ item.date_needed?.slice(0, 10) }}</td>
 							</tr>
 						</tbody>
 					</table>
@@ -323,16 +345,16 @@ const perRow = computed(() => {
 					<div v-if="signatories.length" class="flex flex-wrap justify-center gap-y-6 pt-4 pb-4">
 						<div
 							v-for="sig in signatories"
-							:key="sig.id ?? sig.order_no"
+							:key="sig.key"
 							class="px-3 text-center"
 							:style="{ width: `${100 / perRow}%` }"
 						>
 							<div class="max-w-xs mx-auto text-left font-bold mb-2">{{ sig.signatory_name }}:</div>
 							<div class="max-w-xs mx-auto">
-								<div class="h-9 flex items-end justify-center border-b border-black font-semibold px-2 py-1">
+								<div class="min-h-9 flex items-end justify-center border-b border-black font-semibold px-2 py-1 break-words">
 									{{ sig.employee_name }}
 								</div>
-								<div class="px-2 text-xs">{{ sig.employee_position }}</div>
+								<div class="px-2 text-xs break-words">{{ sig.employee_position }}</div>
 							</div>
 						</div>
 					</div>
@@ -392,7 +414,24 @@ const perRow = computed(() => {
 	print-color-adjust: exact;
 }
 
+.pr-watermark {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	transform: translate(-50%, -50%) rotate(-35deg);
+	font-size: 7rem;
+	font-weight: 800;
+	text-transform: uppercase;
+	white-space: nowrap;
+	opacity: 0.25;
+	pointer-events: none;
+	z-index: 10;
+}
+.pr-watermark-draft { color: #eab308; }
+.pr-watermark-cancelled { color: #dc2626; }
+
 @media print {
+	.pr-watermark { position: fixed; } /* repeats on every page */
 	.no-print { display: none !important; }
 	body * { visibility: hidden; }
 	#pr-print, #pr-print * { visibility: visible; }

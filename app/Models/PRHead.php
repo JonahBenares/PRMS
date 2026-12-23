@@ -30,6 +30,9 @@ class PRHead extends Model
         'notes',
         'user_id',
         'status',
+        'cancelled_by',
+        'cancelled_date',
+        'cancelled_reason',
     ];
 
     public function company()

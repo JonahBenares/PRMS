@@ -22,6 +22,9 @@ return new class extends Migration
             $table->string('type')->nullable();
             $table->string('model')->nullable();
             $table->string('part_no')->nullable();
+            $table->string('part_no_semt')->nullable();
+            $table->string('part_no_nkk')->nullable();
+            $table->string('part_no_niigata')->nullable();
             $table->string('size')->nullable();
             $table->string('color')->nullable();
             $table->string('material')->nullable();
@@ -33,6 +36,10 @@ return new class extends Migration
             $table->string('img1')->nullable();
             $table->string('img2')->nullable();
             $table->string('img3')->nullable();
+            $table->string('status')->nullable();
+            $table->integer('cancelled_by')->default(0);
+            $table->string('cancelled_date')->nullable();
+            $table->text('cancelled_reason')->nullable();
             $table->timestamps();
         });
     }

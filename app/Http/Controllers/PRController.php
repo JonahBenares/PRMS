@@ -45,7 +45,15 @@ class PRController extends Controller
             });
         }
 
-        return $query->orderBy('date_prepared', 'desc')->paginate($perPage);
+        if (in_array($request->query('status'), ['Draft', 'Saved', 'Cancelled'])) {
+            $query->where('status', $request->query('status'));
+        }
+
+        $sortable = ['date_prepared', 'pr_no', 'department_name', 'purpose_name', 'enduse_name', 'status'];
+        $sortBy   = in_array($request->query('sort_by'), $sortable) ? $request->query('sort_by') : 'date_prepared';
+        $sortDir  = $request->query('sort_dir') === 'asc' ? 'asc' : 'desc';
+
+        return $query->orderBy($sortBy, $sortDir)->orderBy('id', 'desc')->paginate($perPage);
     }
 
     // ===== DROPDOWNS =====
@@ -60,7 +68,8 @@ class PRController extends Controller
 
     public function getDepartments()
     {
-        return response()->json(['data' => Department::select('id', 'department_name', 'department_code')->orderBy('department_name')->get()]);
+        return response()->json(['data' => Department::select('id', 'department_name', 'department_code', 'company_id', 'company_location_id')
+            ->orderBy('department_name')->get()]);
     }
 
     public function getEmployees()
@@ -105,6 +114,12 @@ class PRController extends Controller
     private function isAdmin(Request $request): bool
     {
         return strtolower((string) optional($request->user())->role) === 'admin';
+    }
+
+    // joins the part numbers with "/", skipping the empty ones
+    private function partNumbers(...$values): string
+    {
+        return collect($values)->map(fn($v) => trim((string) $v))->filter(fn($v) => $v !== '')->implode('/');
     }
 
     // ===== PR NUMBER =====
@@ -170,12 +185,13 @@ class PRController extends Controller
 
         $data = $heads->map(function ($head) {
             $default = $head->employees->first(fn($e) => (int) $e->pivot->default === 1);
-
             return [
-                'signatory_name'      => $head->signatory_name,
-                'order_no'            => $head->order_no,
-                'default_employee_id' => $default?->id,
-                'employees'           => $head->employees->unique('id')->map(fn($e) => [
+                'signatory_name'       => $head->signatory_name,
+                'order_no'             => $head->order_no,
+                'default_employee_ids' => $head->employees
+                    ->filter(fn($e) => (int) $e->pivot->default === 1)
+                    ->pluck('id')->unique()->values(),
+                'employees'            => $head->employees->unique('id')->map(fn($e) => [
                     'id'            => $e->id,
                     'employee_name' => $e->employee_name,
                     'position'      => $e->position,
@@ -212,10 +228,11 @@ class PRController extends Controller
             ['item_code', 'item_description'],
             Schema::getColumnListing($itemTable)
         ));
-        $variantCols = array_values(array_intersect(
-            ['variant_item_code', 'part_no', 'type', 'model', 'size', 'color', 'material', 'rating', 'other_specs'],
-            Schema::getColumnListing($variantTable)
-        ));
+        $variantFields = [
+            'variant_item_code', 'part_no', 'part_no_semt', 'part_no_nkk', 'part_no_niigata',
+            'type', 'model', 'size', 'color', 'material', 'rating', 'other_specs',
+        ];
+        $variantCols = array_values(array_intersect($variantFields, Schema::getColumnListing($variantTable)));
 
         $itemApproved    = Schema::hasColumn($itemTable, 'is_approved');
         $variantApproved = Schema::hasColumn($variantTable, 'is_approved');
@@ -268,7 +285,7 @@ class PRController extends Controller
                     'item_code'        => $item->item_code,
                     'item_description' => $item->item_description,
                     'photos'           => $this->variantPhotoUrls($v),
-                ] + $v->only(['variant_item_code', 'part_no', 'type', 'model', 'size', 'color', 'material', 'rating', 'other_specs']);
+                ] + $v->only($variantFields);
 
                 if (count($results) >= 30) {
                     break 2;
@@ -295,21 +312,22 @@ class PRController extends Controller
         $req     = $isDraft ? 'nullable' : 'required';
 
         $request->validate([
-            'pr_id'                   => 'nullable|exists:pr_head,id',
-            'company_id'              => 'required|exists:company,id',
-            'company_location_id'     => 'required|exists:company_location,id',
-            'department_id'           => 'required|exists:departments,id',
-            'requestor_id'            => "$req|exists:employees,id",
-            'qualifier_id'            => "$req|exists:qualifiers,id",
-            'purpose_id'              => "$req|exists:purposes,id",
-            'enduse_id'               => "$req|exists:enduses,id",
-            'items'                   => $isDraft ? 'nullable|array' : 'required|array|min:1',
-            'items.*.item_variant_id' => 'required|exists:' . ItemVariants::class . ',id',
-            'items.*.qty'             => 'required|numeric|gt:0',
-            'items.*.uom'             => "$req|string|max:50",
-            'items.*.images.*'        => 'nullable|image|max:5120',
-            'items.*.update_item'     => 'nullable|boolean',
-            'signatories'             => 'nullable|array',
+            'pr_id'                     => 'nullable|exists:pr_head,id',
+            'company_id'                => 'required|exists:company,id',
+            'company_location_id'       => 'required|exists:company_location,id',
+            'department_id'             => 'required|exists:departments,id',
+            'requestor_id'              => "$req|exists:employees,id",
+            'qualifier_id'              => "$req|exists:qualifiers,id",
+            'purpose_id'                => "$req|exists:purposes,id",
+            'enduse_id'                 => "$req|exists:enduses,id",
+            'items'                     => $isDraft ? 'nullable|array' : 'required|array|min:1',
+            'items.*.item_variant_id'   => 'required|exists:' . ItemVariants::class . ',id',
+            'items.*.qty'               => 'required|numeric|gt:0',
+            'items.*.uom'               => "$req|string|max:50",
+            'items.*.images.*'          => 'nullable|image|max:5120',
+            'items.*.update_item'       => 'nullable|boolean',
+            'signatories'               => 'nullable|array',
+            'signatories.*.employee_id' => 'nullable|exists:employees,id',
         ]);
 
         $disk     = Storage::disk('public');
@@ -327,13 +345,24 @@ class PRController extends Controller
                 return response()->json(['success' => false, 'message' => 'You can only edit your own PR.'], 403);
             }
 
+            if ($head && $head->status === 'Cancelled') {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This PR is cancelled.'], 422);
+            }
+
             $company    = Company::findOrFail($request->company_id);
             $location   = $company->companylocation()->findOrFail($request->company_location_id);
             $department = Department::findOrFail($request->department_id);
-            $requestor  = $request->requestor_id ? Employees::findOrFail($request->requestor_id) : null;
-            $qualifier  = $request->qualifier_id ? Qualifier::findOrFail($request->qualifier_id) : null;
-            $purpose    = $request->purpose_id   ? Purpose::findOrFail($request->purpose_id)     : null;
-            $enduse     = $request->enduse_id    ? Enduse::findOrFail($request->enduse_id)       : null;
+
+            if ($department->company_id != $company->id || $department->company_location_id != $location->id) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Department does not belong to this location.'], 422);
+            }
+
+            $requestor = $request->requestor_id ? Employees::findOrFail($request->requestor_id) : null;
+            $qualifier = $request->qualifier_id ? Qualifier::findOrFail($request->qualifier_id) : null;
+            $purpose   = $request->purpose_id   ? Purpose::findOrFail($request->purpose_id)     : null;
+            $enduse    = $request->enduse_id    ? Enduse::findOrFail($request->enduse_id)       : null;
 
             // same company + location + department: keep the PR number, otherwise a new series
             if ($head && $head->company_id == $company->id && $head->company_location_id == $location->id && $head->department_id == $department->id) {
@@ -385,16 +414,19 @@ class PRController extends Controller
                 $prHead = PRHead::create($data + ['user_id' => auth('sanctum')->id()]);
             }
 
+            // one row per employee; empty ones are kept only on drafts
             foreach ($request->input('signatories', []) as $sig) {
+                if (!$isDraft && empty($sig['employee_id'])) continue;
+
                 $emp = !empty($sig['employee_id']) ? Employees::find($sig['employee_id']) : null;
 
                 PRSignatory::create([
                     'pr_head_id'        => $prHead->id,
                     'order_no'          => $sig['order_no'],
                     'signatory_name'    => $sig['signatory_name'],
-                    'employee_id'       => $emp?->id,
-                    'employee_name'     => $emp?->employee_name,
-                    'employee_position' => $emp?->position,
+                    'employee_id'       => $emp?->id ?? 0,
+                    'employee_name'     => $emp?->employee_name ?? '',
+                    'employee_position' => $emp?->position ?? '',
                 ]);
             }
 
@@ -454,6 +486,9 @@ class PRController extends Controller
                     'show_photo'        => !empty($item['show_photo']) ? 1 : 0,
                     'wh_stocks'         => $item['whStock'] ?? '0',
                     'date_needed'       => $item['dateNeeded'] ?? null,
+                    'part_no_semt'      => $variant->part_no_semt,
+                    'part_no_nkk'       => $variant->part_no_nkk,
+                    'part_no_niigata'   => $variant->part_no_niigata,
                 ] + $variant->only(['type', 'model', 'part_no', 'size', 'color', 'material', 'rating', 'other_specs'])
                   + $images);
             }
@@ -473,6 +508,30 @@ class PRController extends Controller
 
             return response()->json(['success' => false, 'message' => 'Failed to save PR: ' . $e->getMessage()], 500);
         }
+    }
+
+    // ===== CANCEL A DRAFT (any logged-in user) =====
+    public function cancelPR(Request $request, $prId)
+    {
+        $request->validate(['reason' => 'required|string|max:255']);
+        $head = PRHead::findOrFail($prId);
+
+       if ((int) $head->user_id !== (int) $request->user()->id && !$this->isAdmin($request)) {
+            return response()->json(['message' => 'You can only cancel your own PR.'], 403);
+        }
+
+        if (!in_array($head->status, ['Draft', 'Saved'])) {
+            return response()->json(['message' => 'Only draft or saved PRs can be cancelled.'], 422);
+        }
+
+        $head->update([
+            'status'           => 'Cancelled',
+            'cancelled_by'     => $request->user()->id,
+            'cancelled_date'   => now(),
+            'cancelled_reason' => $request->reason,
+        ]);
+
+        return response()->json(['success' => true]);
     }
 
     // ===== COMPANY LOGO =====
@@ -504,10 +563,17 @@ class PRController extends Controller
         try {
             $pr = PRHead::with(['company.companylocation', 'pr_items', 'pr_signatories'])->findOrFail($prId);
 
+            $pr->setRelation(
+                'pr_signatories',
+                $pr->pr_signatories->filter(fn($s) => !empty($s->employee_id))->values()
+            );
+
             $pr->pr_items->each(function ($item) {
                 $item->photo_urls = collect(['img1', 'img2', 'img3'])
                     ->map(fn($c) => $item->$c ? Storage::url('pr_items/' . $item->$c) : null)->all();
+                $item->part_no = $this->partNumbers($item->part_no, $item->part_no_semt, $item->part_no_nkk, $item->part_no_niigata);
             });
+
 
             $location = $pr->company->companylocation->firstWhere('id', $pr->company_location_id);
 
@@ -528,7 +594,7 @@ class PRController extends Controller
         }
     }
 
-        // ===== EXPORT TO EXCEL (for the old purchasing system's "upload_excel_pr") =====
+    // ===== EXPORT TO EXCEL (for the old purchasing system's "upload_excel_pr") =====
     // The old import reads fixed cells, so this layout must not move:
     //   C7 purchase request, C8 date prepared, C11 purpose, C12 end-use
     //   I7 department, I8 department code, I9 requestor, I10 urgency
@@ -612,14 +678,14 @@ class PRController extends Controller
             $sheet->getRowDimension($r)->setRowHeight($headerHeight / 4);
         }
 
-        // Title, with DRAFT on its own line
+        // Title, with DRAFT or CANCELLED on its own line
         $title = new \PhpOffice\PhpSpreadsheet\RichText\RichText();
         $title->createTextRun('PURCHASE REQUEST')->getFont()
             ->setName('Arial Narrow')->setSize(14)->setBold(true);
-        if (($pr->status ?? '') === 'Draft') {
-            $draft = $title->createTextRun("\nDRAFT")->getFont();
-            $draft->setName('Arial Narrow')->setSize(9)->setBold(true);
-            $draft->getColor()->setRGB('A16207');
+        if (in_array($pr->status ?? '', ['Draft', 'Cancelled'])) {
+            $mark = $title->createTextRun("\n" . strtoupper($pr->status))->getFont();
+            $mark->setName('Arial Narrow')->setSize(9)->setBold(true);
+            $mark->getColor()->setRGB($pr->status === 'Draft' ? 'A16207' : 'DC2626');
         }
         $sheet->setCellValue('I2', $title);
 
@@ -769,7 +835,7 @@ class PRController extends Controller
             }
 
             if (trim((string) ($item->other_description ?? '')) !== '') {
-                $parts[] = 'Other: ' . trim((string) ($item->other_description ?? ''));
+                $parts[] = trim((string) $item->other_description);
             }
 
             $name    = preg_replace('/\s+/u', ' ', $name);
@@ -805,7 +871,11 @@ class PRController extends Controller
                 ->setWrapText(true);
 
             // Excel does not auto-fit merged cells, so estimate the height
-            $lines = max(1, (int) ceil(mb_strlen($description) / 48));
+            $lines = max(
+                1,
+                (int) ceil(mb_strlen($description) / 48),
+                (int) ceil(mb_strlen((string) ($item->part_no ?? '')) / 10)
+            );
             $sheet->getRowDimension($row)->setRowHeight(max(33, $lines * 16 + 6));
 
             $row++;
@@ -846,9 +916,11 @@ class PRController extends Controller
         $fill("A$row:K$row", 'F3F4F6');
         $sheet->getStyle("A$row:K$row")->getBorders()->getOutline()->setBorderStyle($thin);
 
-        // ----- Signatories (same arrangement as the view page) -----
-        $signatories = array_values($pr->pr_signatories ?? []);
-        $count  = count($signatories);
+        // ----- Signatories: one block per label, listing all of its employees -----
+        $blocks = collect($pr->pr_signatories ?? [])
+            ->groupBy(fn($s) => ($s['order_no'] ?? '') . '|' . ($s['signatory_name'] ?? ''))
+            ->values()->all();
+        $count  = count($blocks);
         $perRow = $count <= 3 ? $count : min(4, (int) ceil($count / 2));
         $slots  = [
             1 => [['D', 'H']],
@@ -860,30 +932,41 @@ class PRController extends Controller
         $r = $row + 2;
         $last = $row;
 
-        foreach ($count ? array_chunk($signatories, $perRow) : [] as $group) {
-            foreach ($group as $i => $sig) {
+        foreach ($count ? array_chunk($blocks, $perRow) : [] as $group) {
+            foreach ($group as $i => $people) {
                 [$from, $to] = $slots[count($group)][$i];
-                $lines = [
-                    $r     => ($sig['signatory_name'] ?? '') . ':',
-                    $r + 1 => $sig['employee_name'] ?? '',
-                    $r + 2 => $sig['employee_position'] ?? '',
-                ];
-                foreach ($lines as $line => $value) {
-                    $merge("$from$line:$to$line");
-                    $text("$from$line", $value);
-                    $sheet->getStyle("$from$line")->getAlignment()
-                        ->setHorizontal($line === $r ? Alignment::HORIZONTAL_LEFT : Alignment::HORIZONTAL_CENTER)
+                $width = array_sum(array_map(fn($c) => $widths[$c], range($from, $to)));
+
+                $put = function ($line, $value, $align = Alignment::HORIZONTAL_CENTER) use ($merge, $text, $from, $to) {
+                    $merge("$from$line:$to$line")->getAlignment()
+                        ->setHorizontal($align)
                         ->setVertical(Alignment::VERTICAL_BOTTOM)
-                        ->setShrinkToFit(true);
-                }
+                        ->setWrapText(true);
+                    $text("$from$line", $value);
+                };
+
+                $put($r, ($people[0]['signatory_name'] ?? '') . ':', Alignment::HORIZONTAL_LEFT);
                 $sheet->getStyle("$from$r")->getFont()->setBold(true)->setSize(12);
-                $name = $r + 1;
+
+                $name      = $r + 1;
+                $names     = $people->pluck('employee_name')->filter()->implode('/');
+                $positions = $people->pluck('employee_position')->filter()->implode('/');
+
+                $put($name, $names);
+                $put($name + 1, $positions);
                 $sheet->getStyle("$from$name:$to$name")->getBorders()->getBottom()->setBorderStyle($thin);
-                $sheet->getStyle("$from" . ($r + 2))->getFont()->setSize(9);
-                $sheet->getRowDimension($name)->setRowHeight(30);
+                $sheet->getStyle("$from" . ($name + 1))->getFont()->setSize(9);
+
+                // keep the tallest block in this row of signatories
+                foreach ([[$name, $names, 30, 15], [$name + 1, $positions, 15, 12]] as [$line, $value, $min, $step]) {
+                    $height = max($min, (int) ceil(mb_strlen($value) / $width) * $step + 4);
+                    $current = $sheet->getRowDimension($line)->getRowHeight();
+                    $sheet->getRowDimension($line)->setRowHeight(max($height, $current));
+                }
             }
+
             $last = $r + 2;
-            $r += 4;
+            $r = $last + 2;
         }
         $r2 = $last + 1;
 
